@@ -196,16 +196,34 @@ n8n のワークフローは [MAGI_workflow.json](MAGI_workflow.json) の1つだ
 | `ollamaUrl` / `searxngUrl` | n8n から見た Ollama と SearXNG の URL |
 | `keepAlive` | 推論後にモデルをメモリに残す時間（下の「速度とメモリ」を参照） |
 
-編集したら、次のコマンドでワークフローに反映し、n8n に `MAGI_workflow.json` をインポートし直して公開します。
+編集したら、再起動スクリプトを実行します。
+
+| 環境 | コマンド |
+| --- | --- |
+| Windows | `restart.bat`（ダブルクリックでも可） |
+| Git Bash / macOS / Linux | `./restart.sh` |
+| どこでも | `npm run restart` |
+
+次の処理を順に行います。`--dry-run` を付けると、何も変更せずに手順だけ表示します。
+
+1. `magi.config.json` の内容を `MAGI_workflow.json` に反映する（`npm run apply-config`）
+2. n8n 上の現在のワークフローを `backups/` に書き出す（n8n のエディタで直接編集した内容を失わないため。`backups/` は git 管理外）
+3. `MAGI_workflow.json` を n8n に取り込み（同じ ID のワークフローを上書き）、公開する
+4. n8n のコンテナを再起動し、起動するまで待つ
+5. `/webhook/magi-unit` と `/webhook/magi-search` が登録されているか確認する
+
+n8n のコンテナは自動で探します。見つからない場合は `.env` に `N8N_CONTAINER=<コンテナ名>` を書いてください。審議中に実行すると、その審議は途中で切れます。
+
+ワークフローへの反映だけを行う場合は、次のコマンドを使います（n8n には手動で取り込みます）。
 
 ```bash
 npm run apply-config            # MAGI_workflow.json の「単体整形」「検索語生成」ノードを書き換える
 npm run apply-config -- --check # 反映漏れがないか確認だけする
 ```
 
-UI は `magi.config.json` を直接読むので、待機中のパネルに出るモデル名や、検索中に表示する検索語も自動で揃います（`npm run dev` 中なら保存するだけで反映されます）。
+UI は `magi.config.json` を直接読むので、待機中のパネルに出るモデル名や、検索中に表示する検索語も自動で揃います。`npm run dev` は再起動不要で、保存した時点で反映されます。
 
-n8n 上で直接ノードを編集した場合は、n8n からエクスポートした JSON で `MAGI_workflow.json` を置き換え、`magi.config.json` も同じ値に直してください。そうしないと、次に `apply-config` を実行したときに n8n 側の変更が上書きされます。
+n8n 上で直接ノードを編集した場合は、n8n からエクスポートした JSON で `MAGI_workflow.json` を置き換え、`magi.config.json` も同じ値に直してください。そうしないと、次に再起動スクリプトを実行したときに n8n 側の変更が上書きされます（上書き前の状態は `backups/` に残ります）。
 
 ### Ollama の接続先
 
@@ -260,6 +278,7 @@ vite.config.ts               /api/magi-unit, /api/magi-search, /api/magi → n8n
 MAGI_workflow.json           n8n：ワークフロー（magi-unit / magi-search / magi の3 Webhook）
 magi.config.json             モデル・人格プロンプト・検索の追加語・URL（UI とワークフローの共通設定）
 n8n/apply-config.mjs         magi.config.json を MAGI_workflow.json に反映（npm run apply-config）
+restart.bat / restart.sh     設定を反映して n8n に取り込み・公開・再起動（scripts/restart.mjs）
 docker-compose.searxng.yml   SearXNG（内部ネットワークのみ）
 scripts/setup-searxng.mjs    SearXNG のセットアップ（npm run setup:searxng）
 searxng/settings.yml         SearXNG の設定
