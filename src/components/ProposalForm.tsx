@@ -6,6 +6,10 @@ interface Props {
   proposal: string;
   rule: Rule;
   scenario: string;
+  searchOn: boolean;
+  /** false in batch mode (/magi has no external reference) */
+  searchAvailable: boolean;
+  onSearch: (on: boolean) => void;
   busy: boolean;
   onProposal: (v: string) => void;
   onRule: (r: Rule) => void;
@@ -48,6 +52,12 @@ export function ProposalForm(p: Props) {
         maxLength={2000}
       />
 
+      {p.searchOn && p.searchAvailable && (
+        <p className="form-note tag" role="note">
+          外部参照 ON：議題文はそのまま検索エンジン（SearXNG 経由）に送られます。社外秘の内容を含む議題では OFF にしてください。
+        </p>
+      )}
+
       <div className="form-row">
         <fieldset className="seg" disabled={p.busy}>
           <legend className="tag">決議ルール · RULE</legend>
@@ -65,6 +75,31 @@ export function ProposalForm(p: Props) {
           ))}
         </fieldset>
 
+        <fieldset className="seg seg--ref" disabled={p.busy || !p.searchAvailable}>
+          <legend className="tag">外部参照 · WEB REF{!p.searchAvailable && ' · SEQ ONLY'}</legend>
+          {(
+            [
+              [false, 'OFF'],
+              [true, 'ON'],
+            ] as const
+          ).map(([v, label]) => {
+            const on = p.searchAvailable && p.searchOn === v;
+            return (
+              <label key={label} className={`seg-opt${on ? ' is-on' : ''}`}>
+                <input
+                  type="radio"
+                  name="search"
+                  value={label}
+                  checked={p.searchAvailable ? p.searchOn === v : !v}
+                  onChange={() => p.onSearch(v)}
+                />
+                <span className="jp">{label === 'ON' ? '参照' : '不使用'}</span>
+                <span className="tag">{label}</span>
+              </label>
+            );
+          })}
+        </fieldset>
+
         {USE_MOCK && (
           <label className="mock-select">
             <span className="tag">MOCK SCENARIO</span>
@@ -80,12 +115,12 @@ export function ProposalForm(p: Props) {
 
         <div className="form-actions">
           {p.busy ? (
-            <button type="button" className="btn btn--abort" onClick={p.onAbort}>
+            <button key="abort" type="button" className="btn btn--abort" onClick={p.onAbort}>
               <span className="jp">審議中断</span>
               <span className="tag">ABORT</span>
             </button>
           ) : (
-            <button type="submit" className="btn btn--go" disabled={!canSubmit}>
+            <button key="go" type="submit" className="btn btn--go" disabled={!canSubmit}>
               <span className="jp">審議開始</span>
               <span className="tag">EXECUTE · CTRL+ENTER</span>
             </button>

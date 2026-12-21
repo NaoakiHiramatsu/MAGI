@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { assembleResult, deliberate, deliberateUnit, MagiError, toMagiError } from './api';
-import { API_MODE, HISTORY_LIMIT, REVEAL_INTERVAL_MS, RULE_NEED, UNIT_DEFS, USE_MOCK } from './config';
-import { loadHistory, saveHistory } from './history';
-import { mockDeliberate, mockUnit, MOCK_SCENARIOS } from './mock';
-import type { HistoryEntry, MagiResult, Phase, Rule, UnitResult, UnitState } from './types';
+import { assembleResult, deliberate, deliberateUnit, MagiError, searchUnits, toMagiError } from './api';
+import { API_MODE, buildQuery, HISTORY_LIMIT, REVEAL_INTERVAL_MS, RULE_NEED, UNIT_DEFS, USE_MOCK } from './config';
+import { loadHistory, loadSearchPref, saveHistory, saveSearchPref } from './history';
+import { mockDeliberate, mockSearch, mockUnit, MOCK_SCENARIOS } from './mock';
+import type { ExternalRef, HistoryEntry, MagiResult, Phase, Rule, UnitResult, UnitSearch, UnitState } from './types';
+import type { RefInfo } from './components/UnitPanel';
 import { Header } from './components/Header';
 import { ProposalForm } from './components/ProposalForm';
 import { UnitPanel } from './components/UnitPanel';
@@ -14,6 +15,9 @@ import { HistoryList } from './components/HistoryList';
 
 const VOTE_STATE = { 承認: 'approve', 否決: 'reject', 棄権: 'abstain' } as const;
 const EMPTY: (UnitResult | null)[] = [null, null, null];
+const EMPTY_SEARCH: (UnitSearch | null)[] = [null, null, null];
+/** External reference only exists for the per-unit webhook (batch /magi is unchanged). */
+const SEARCH_AVAILABLE = API_MODE === 'sequential';
 const REVEAL_LEAD_MS = 300;
 const VERDICT_DELAY_MS = 500;
 
@@ -36,6 +40,8 @@ export default function App() {
   const [proposal, setProposal] = useState('');
   const [rule, setRule] = useState<Rule>('majority');
   const [scenario, setScenario] = useState(MOCK_SCENARIOS[0].id);
+  /** 外部参照 ON/OFF (persisted). */
+  const [searchOn, setSearchOn] = useState<boolean>(() => loadSearchPref());
 
   const [phase, setPhase] = useState<Phase>('idle');
   /** Final result (all three units + decision). */
@@ -48,6 +54,10 @@ export default function App() {
   const [error, setError] = useState<MagiError | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
+  /** Search outcome per unit (UNIT_DEFS index) for the current run. */
+  const [searches, setSearches] = useState<(UnitSearch | null)[]>(EMPTY_SEARCH);
+  /** The current run uses external reference. */
+  const [searchRun, setSearchRun] = useState(false);
 
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -55,7 +65,13 @@ export default function App() {
   const abortRef = useRef<AbortController | null>(null);
   const startRef = useRef(0);
 
-  const busy = phase === 'deliberating';
+  const busy = phase === 'searching' || phase === 'deliberating';
+  const searchEnabled = SEARCH_AVAILABLE && searchOn;
+
+  const changeSearch = (on: boolean) => {
+    setSearchOn(on);
+    saveSearchPref(on);
+  };
 
   // persist history
   const firstSave = useRef(true);
@@ -67,9 +83,9 @@ export default function App() {
     saveHistory(history);
   }, [history]);
 
-  // elapsed-time counter while deliberating
+  // elapsed-time counter from the start of the search (or deliberation)
   useEffect(() => {
-    if (phase !== 'deliberating') return;
+    if (phase !== 'searching' && phase !== 'deliberating') return;
     const t = window.setInterval(() => setElapsedMs(Date.now() - startRef.current), 100);
     return () => window.clearInterval(t);
   }, [phase]);
@@ -114,19 +130,56 @@ export default function App() {
     setError(null);
     setSelected(null);
     setActiveId(null);
+    setSearches(EMPTY_SEARCH);
+    setSearchRun(false);
+  };
+
+  /**
+   * External reference: one /magi-search call for all units.
+   * A failed search never stops the deliberation: units then run without context.
+   */
+  const runSearch = async (
+    text: string,
+    ac: AbortController,
+  ): Promise<{ ctx: (UnitSearch | null)[]; external: ExternalRef } | null> => {
+    try {
+      const map = USE_MOCK
+        ? await mockSearch(text, scenario, ac.signal)
+        : await searchUnits(text, UNIT_DEFS.map((d) => d.unit), ac.signal);
+      if (abortRef.current !== ac) return null;
+      const ctx = UNIT_DEFS.map((d) => map[d.unit] ?? null);
+      setSearches(ctx);
+      return { ctx, external: 'ok' };
+    } catch (e) {
+      const err = toMagiError(e);
+      if (err.kind === 'aborted') throw err;
+      if (abortRef.current !== ac) return null;
+      const ctx = UNIT_DEFS.map(
+        (d): UnitSearch => ({ query: buildQuery(text, d), results: [], context: '', error: `外部参照失敗: ${err.message}` }),
+      );
+      setSearches(ctx);
+      return { ctx, external: 'failed' };
+    }
   };
 
   /** Sequential mode: MELCHIOR -> BALTHASAR -> CASPER, each lit as soon as it answers. */
-  const runSequential = async (text: string, ac: AbortController): Promise<MagiResult | null> => {
+  const runSequential = async (
+    text: string,
+    ac: AbortController,
+    ctx: (UnitSearch | null)[] | null,
+    external: ExternalRef,
+  ): Promise<MagiResult | null> => {
     const got: UnitResult[] = [];
     for (let i = 0; i < UNIT_DEFS.length; i++) {
       setActive(i);
       const t0 = Date.now();
+      const search = ctx?.[i] ?? null;
+      const context = search?.context || undefined;
       const u = USE_MOCK
-        ? await mockUnit(i, scenario, ac.signal)
-        : await deliberateUnit(text, UNIT_DEFS[i], ac.signal);
+        ? await mockUnit(i, scenario, ac.signal, context)
+        : await deliberateUnit(text, UNIT_DEFS[i], ac.signal, context);
       if (abortRef.current !== ac) return null;
-      const timed: UnitResult = { ...u, durationMs: Date.now() - t0 };
+      const timed: UnitResult = { ...u, durationMs: Date.now() - t0, ...(ctx ? { search } : {}) };
       got.push(timed);
       setShown((s) => {
         const n = [...s];
@@ -135,7 +188,7 @@ export default function App() {
       });
     }
     setActive(null);
-    return assembleResult(text, rule, got);
+    return assembleResult(text, rule, got, external);
   };
 
   const start = useCallback(async () => {
@@ -149,12 +202,19 @@ export default function App() {
     resetView();
     startRef.current = Date.now();
     setElapsedMs(0);
-    setPhase('deliberating');
+    setSearchRun(searchEnabled);
+    setPhase(searchEnabled ? 'searching' : 'deliberating');
 
     try {
+      let ref: Awaited<ReturnType<typeof runSearch>> = null;
+      if (searchEnabled) {
+        ref = await runSearch(text, ac);
+        if (!ref) return; // superseded
+        setPhase('deliberating');
+      }
       const r =
         API_MODE === 'sequential'
-          ? await runSequential(text, ac)
+          ? await runSequential(text, ac, ref?.ctx ?? null, ref?.external ?? 'off')
           : USE_MOCK
             ? await mockDeliberate(text, rule, scenario, ac.signal)
             : await deliberate(text, rule, ac.signal);
@@ -174,7 +234,7 @@ export default function App() {
       setPhase('error');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [proposal, rule, scenario, phase]);
+  }, [proposal, rule, scenario, phase, searchEnabled]);
 
   const abort = () => abortRef.current?.abort();
 
@@ -186,6 +246,9 @@ export default function App() {
     setElapsedMs(e.elapsedMs ?? 0);
     setResult(e);
     setActiveId(e.id);
+    const ss = e.units.map((u) => u.search ?? null);
+    setSearches(ss);
+    setSearchRun(ss.some(Boolean));
     setPhase('revealing'); // replay the reveal sequence
   };
 
@@ -193,6 +256,8 @@ export default function App() {
     const u = shown[i];
     if (u) return VOTE_STATE[u.vote];
     switch (phase) {
+      case 'searching':
+        return 'searching';
       case 'deliberating':
         if (API_MODE === 'batch') return 'thinking';
         return i === active ? 'thinking' : 'queued';
@@ -206,13 +271,24 @@ export default function App() {
     }
   };
 
+  /** REF row of a unit panel: typed query while searching, then the record count. */
+  const refInfo = (i: number): RefInfo | null => {
+    if (!searchRun) return null;
+    if (phase === 'searching') return { status: 'searching', query: buildQuery(proposal.trim(), UNIT_DEFS[i]), count: 0 };
+    const s = searches[i];
+    if (!s) return null;
+    return { status: s.error ? 'failed' : 'done', query: s.query, count: s.results.length };
+  };
+
   const toggleSelect = (unit: string) => setSelected((s) => (s === unit ? null : unit));
 
   const decisionClass =
     phase === 'done' && result ? (result.decision === '可決' ? 'is-pass' : 'is-fail') : '';
 
   const coreStateLabel =
-    phase === 'deliberating'
+    phase === 'searching'
+      ? '外部参照中'
+      : phase === 'deliberating'
       ? '審議進行'
       : phase === 'revealing'
         ? '票決集計'
@@ -225,7 +301,7 @@ export default function App() {
   return (
     <div className={`app phase-${phase} ${decisionClass}`}>
       <div className="crt" aria-hidden="true" />
-      <Header phase={phase} />
+      <Header phase={phase} searchOn={searchEnabled} />
 
       <main className="layout">
         <div className="col-main">
@@ -233,6 +309,9 @@ export default function App() {
             proposal={proposal}
             rule={rule}
             scenario={scenario}
+            searchOn={searchOn}
+            searchAvailable={SEARCH_AVAILABLE}
+            onSearch={changeSearch}
             busy={busy}
             onProposal={setProposal}
             onRule={setRule}
@@ -248,12 +327,21 @@ export default function App() {
                 <span>ARRAY · TRIAD-07</span>
                 <span>LINK · {API_MODE === 'sequential' ? 'SERIAL' : 'BATCH'}</span>
                 <span>QUORUM · {RULE_NEED[result?.rule ?? rule]}/3</span>
-                <span>SYNC · {phase === 'deliberating' ? 'ACTIVE' : 'NOMINAL'}</span>
+                <span>REF · {(busy || phase === 'idle' ? searchEnabled : searchRun) ? 'ON' : 'OFF'}</span>
+                <span>SYNC · {busy ? 'ACTIVE' : 'NOMINAL'}</span>
               </span>
             </div>
             <div className={`core-state core-state--${phase}${decisionClass ? ` ${decisionClass}` : ''}`} aria-hidden="true">
               <span className="core-kanji">{coreStateLabel}</span>
-              <span className="tag">{phase === 'done' ? 'VERDICT LOCKED' : phase === 'error' ? 'LINK DOWN' : 'ARBITRATION'}</span>
+              <span className="tag">
+                {phase === 'done'
+                  ? 'VERDICT LOCKED'
+                  : phase === 'error'
+                    ? 'LINK DOWN'
+                    : phase === 'searching'
+                      ? 'SEARCHING'
+                      : 'ARBITRATION'}
+              </span>
             </div>
             <svg className="core-links" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
               <line x1="50" y1="30" x2="50" y2="62" />
@@ -272,6 +360,7 @@ export default function App() {
                   slot={slot}
                   data={shown[idx]}
                   state={unitState(idx)}
+                  refInfo={refInfo(idx)}
                   selected={selected === def.unit}
                   onSelect={() => {
                     if (shown[idx]) toggleSelect(def.unit);
@@ -313,7 +402,11 @@ export default function App() {
         <span>MAGI CONSENSUS TERMINAL · BUILD 0.2.0</span>
         <span>
           ENDPOINT{' '}
-          {USE_MOCK ? 'MOCK://LOCAL' : API_MODE === 'sequential' ? '/api/magi-unit ×3 → n8n' : '/api/magi → n8n'}
+          {USE_MOCK
+            ? 'MOCK://LOCAL'
+            : API_MODE === 'sequential'
+              ? `${searchEnabled ? '/api/magi-search + ' : ''}/api/magi-unit ×3 → n8n`
+              : '/api/magi → n8n'}
         </span>
       </footer>
     </div>

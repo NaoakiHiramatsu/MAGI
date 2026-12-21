@@ -1,5 +1,5 @@
-import { API_ENDPOINT, RULE_NEED, UNIT_DEFS, UNIT_ENDPOINT, type UnitDef } from './config';
-import type { Decision, MagiResult, Rule, UnitResult, Vote } from './types';
+import { API_ENDPOINT, RULE_NEED, SEARCH_ENDPOINT, UNIT_DEFS, UNIT_ENDPOINT, type UnitDef } from './config';
+import type { Decision, ExternalRef, MagiResult, Rule, SearchRecord, UnitResult, UnitSearch, Vote } from './types';
 
 export type MagiErrorKind = 'network' | 'http' | 'notfound' | 'parse' | 'aborted';
 
@@ -27,6 +27,42 @@ function toVote(v: unknown): Vote {
   return '棄権';
 }
 
+/** Only http(s) links are ever rendered: search results are third-party text. */
+export function safeUrl(u: unknown): string | null {
+  const s = String(u ?? '');
+  return /^https?:\/\//i.test(s) ? s : null;
+}
+
+/** Normalizes one unit's search outcome (from /magi-search, mocks or history). */
+export function normalizeSearch(raw: unknown, fallbackQuery = ''): UnitSearch {
+  const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const results: SearchRecord[] = (Array.isArray(o.results) ? o.results : [])
+    .map((r: unknown, i: number): SearchRecord | null => {
+      const x = r && typeof r === 'object' ? (r as Record<string, unknown>) : null;
+      const url = x && safeUrl(x.url);
+      if (!x || !url) return null;
+      return {
+        id: Number.isInteger(Number(x.id)) && Number(x.id) > 0 ? Number(x.id) : i + 1,
+        title: String(x.title ?? url),
+        url,
+        snippet: String(x.snippet ?? ''),
+        engine: String(x.engine ?? ''),
+      };
+    })
+    .filter((r): r is SearchRecord => !!r);
+  return {
+    query: String(o.query ?? fallbackQuery),
+    results,
+    context: String(o.context ?? ''),
+    error: o.error ? String(o.error) : null,
+  };
+}
+
+function toSources(v: unknown): number[] {
+  if (!Array.isArray(v)) return [];
+  return [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+}
+
 /** Normalizes one unit object; a missing unit becomes an abstention. */
 export function normalizeUnit(def: UnitDef, raw: unknown): UnitResult {
   const u = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
@@ -42,6 +78,9 @@ export function normalizeUnit(def: UnitDef, raw: unknown): UnitResult {
     reason: String(u.reason ?? ''),
     thinking: typeof u.thinking === 'string' && u.thinking.trim() ? u.thinking.trim() : null,
     ...(typeof u.durationMs === 'number' ? { durationMs: u.durationMs } : {}),
+    usedContext: u.used_context === true || u.usedContext === true,
+    sources: toSources(u.sources),
+    ...(u.search && typeof u.search === 'object' ? { search: normalizeSearch(u.search) } : {}),
   };
 }
 
@@ -72,6 +111,7 @@ export function normalizeResult(raw: unknown, fallbackProposal: string, fallback
     units,
     display: String(obj.display ?? ''),
     decided_at: typeof obj.decided_at === 'string' ? obj.decided_at : new Date().toISOString(),
+    external: obj.external === 'ok' || obj.external === 'failed' ? (obj.external as ExternalRef) : 'off',
   };
 }
 
@@ -115,15 +155,44 @@ export async function deliberate(proposal: string, rule: Rule, signal: AbortSign
   return normalizeResult(json, proposal, rule);
 }
 
-/** Sequential mode: one unit per call. */
-export async function deliberateUnit(proposal: string, def: UnitDef, signal: AbortSignal): Promise<UnitResult> {
-  const json = await postJson(UNIT_ENDPOINT, { proposal, unit: def.unit }, signal);
+/** External reference: one call, a search result per unit (keyed by unit id). */
+export async function searchUnits(
+  proposal: string,
+  units: string[],
+  signal: AbortSignal,
+): Promise<Record<string, UnitSearch>> {
+  const json = await postJson(SEARCH_ENDPOINT, { proposal, units }, signal);
+  const obj = (Array.isArray(json) ? json[0] : json) as Record<string, unknown> | null;
+  const map = obj && typeof obj === 'object' ? obj.units : null;
+  if (!map || typeof map !== 'object') throw new MagiError('parse', 'search units missing');
+  const out: Record<string, UnitSearch> = {};
+  for (const u of units) {
+    const raw = (map as Record<string, unknown>)[u];
+    out[u] = raw ? normalizeSearch(raw) : { query: '', results: [], context: '', error: 'no result for unit' };
+  }
+  return out;
+}
+
+/** Sequential mode: one unit per call. context = that unit's search text (omitted when empty). */
+export async function deliberateUnit(
+  proposal: string,
+  def: UnitDef,
+  signal: AbortSignal,
+  context?: string,
+): Promise<UnitResult> {
+  const payload = context ? { proposal, unit: def.unit, context } : { proposal, unit: def.unit };
+  const json = await postJson(UNIT_ENDPOINT, payload, signal);
   const obj = Array.isArray(json) ? json[0] : json;
   if (!obj || typeof obj !== 'object') throw new MagiError('parse', 'response is not an object');
   return normalizeUnit(def, obj);
 }
 
 /** Builds the final result from per-unit answers (same rule logic as the n8n aggregation node). */
-export function assembleResult(proposal: string, rule: Rule, units: UnitResult[]): MagiResult {
-  return normalizeResult({ proposal, rule, units, decided_at: new Date().toISOString() }, proposal, rule);
+export function assembleResult(
+  proposal: string,
+  rule: Rule,
+  units: UnitResult[],
+  external: ExternalRef = 'off',
+): MagiResult {
+  return normalizeResult({ proposal, rule, units, external, decided_at: new Date().toISOString() }, proposal, rule);
 }

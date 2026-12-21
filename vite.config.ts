@@ -34,13 +34,15 @@ export default defineConfig(({ mode }) => {
   const target = (env.N8N_BASE_URL || 'http://localhost:5678').replace(/\/+$/, '');
   const batchPath = env.N8N_WEBHOOK_PATH || '/webhook/magi';
   const unitPath = env.N8N_UNIT_WEBHOOK_PATH || '/webhook/magi-unit';
+  const searchPath = env.N8N_SEARCH_WEBHOOK_PATH || '/webhook/magi-search';
 
   return {
     plugins: [react()],
     server: {
       proxy: {
-        // anchored regexes: '/api/magi' must not swallow '/api/magi-unit'
+        // anchored regexes: '/api/magi' must not swallow '/api/magi-unit' / '/api/magi-search'
         '^/api/magi-unit$': n8nProxy(target, unitPath),
+        '^/api/magi-search$': n8nProxy(target, searchPath),
         '^/api/magi$': n8nProxy(target, batchPath),
       },
     },

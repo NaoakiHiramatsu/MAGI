@@ -1,8 +1,10 @@
+import { useEffect, useState } from 'react';
 import type { UnitDef } from '../config';
 import type { UnitResult, UnitState } from '../types';
 
 const STATUS_TEXT: Record<UnitState, string> = {
   idle: '待機',
+  searching: '検索中',
   queued: '順番待ち',
   thinking: '審議中',
   collating: '照合中',
@@ -14,6 +16,7 @@ const STATUS_TEXT: Record<UnitState, string> = {
 
 const STATUS_SUB: Record<UnitState, string> = {
   idle: 'STANDBY',
+  searching: 'SEARCHING',
   queued: 'QUEUED',
   thinking: 'PROCESSING',
   collating: 'COLLATING',
@@ -23,22 +26,98 @@ const STATUS_SUB: Record<UnitState, string> = {
   offline: 'NO SIGNAL',
 };
 
+/** External reference row: searching (typed query) -> done (N RECORDS) / failed (NO SIGNAL). */
+export interface RefInfo {
+  status: 'searching' | 'done' | 'failed';
+  query: string;
+  count: number;
+}
+
 interface Props {
   def: UnitDef;
   index: number;
   data: UnitResult | null;
   state: UnitState;
+  refInfo: RefInfo | null;
   selected: boolean;
   onSelect: () => void;
   slot: 'top' | 'left' | 'right';
 }
 
-export function UnitPanel({ def, index, data, state, selected, onSelect, slot }: Props) {
+const TYPE_MS = 45;
+
+function prefersReducedMotion(): boolean {
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
+/** Terminal-style typing of the search query, one character at a time. */
+function TypeLine({ text, delayMs }: { text: string; delayMs: number }) {
+  const chars = Array.from(text);
+  const [n, setN] = useState(() => (prefersReducedMotion() ? chars.length : 0));
+  useEffect(() => {
+    if (prefersReducedMotion()) {
+      setN(chars.length);
+      return;
+    }
+    setN(0);
+    let timer = 0;
+    const start = window.setTimeout(() => {
+      timer = window.setInterval(() => {
+        setN((v) => {
+          if (v + 1 >= chars.length) window.clearInterval(timer);
+          return Math.min(v + 1, chars.length);
+        });
+      }, TYPE_MS);
+    }, delayMs);
+    return () => {
+      window.clearTimeout(start);
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text, delayMs]);
+  return (
+    <span className="typeline">
+      <span className="typeline-prompt">&gt; </span>
+      {chars.slice(0, n).join('')}
+      <span className="typeline-cursor" aria-hidden="true" />
+    </span>
+  );
+}
+
+function RefRow({ info, index }: { info: RefInfo; index: number }) {
+  return (
+    <span className={`unit-meta-row unit-ref unit-ref--${info.status}`} title={info.query}>
+      <span className="k">REF</span>
+      <span className="v">
+        {info.status === 'searching' ? (
+          <TypeLine text={info.query} delayMs={index * 250} />
+        ) : (
+          <>
+            <span className="unit-ref-count">
+              {info.status === 'failed' ? 'NO SIGNAL' : `${info.count} RECORD${info.count === 1 ? '' : 'S'}`}
+            </span>
+            <span className="unit-ref-query">{info.query}</span>
+          </>
+        )}
+      </span>
+    </span>
+  );
+}
+
+export function UnitPanel({ def, index, data, state, refInfo, selected, onSelect, slot }: Props) {
   const voted = state === 'approve' || state === 'reject' || state === 'abstain';
   // before a result: configured model (src/config.ts); after: the model n8n actually reported
   const model = data?.model || def.model;
   const persona = data?.persona || def.persona;
   const conf = voted && data ? data.confidence : null;
+  const refLabel =
+    refInfo && refInfo.status !== 'searching'
+      ? ` 外部参照${refInfo.status === 'failed' ? '失敗' : `${refInfo.count}件`}`
+      : '';
 
   return (
     <button
@@ -46,7 +125,7 @@ export function UnitPanel({ def, index, data, state, selected, onSelect, slot }:
       className={`unit unit--${state} slot-${slot}${selected ? ' is-selected' : ''}`}
       onClick={onSelect}
       aria-pressed={selected}
-      aria-label={`${def.unit} ${persona} ${STATUS_TEXT[state]}${conf !== null ? ` 確信度${conf}%` : ''}。クリックで詳細`}
+      aria-label={`${def.unit} ${persona} ${STATUS_TEXT[state]}${conf !== null ? ` 確信度${conf}%` : ''}${refLabel}。クリックで詳細`}
     >
       <span className="unit-frame">
         <span className="unit-body">
@@ -65,6 +144,7 @@ export function UnitPanel({ def, index, data, state, selected, onSelect, slot }:
               <span className="k">MODEL</span>
               <span className="v">{model}</span>
             </span>
+            {refInfo && <RefRow info={refInfo} index={index} />}
           </span>
 
           <span className="unit-status" aria-live="polite">

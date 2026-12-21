@@ -14,7 +14,7 @@ export function Hub({ phase, rule, shown, elapsedMs }: Props) {
   const a = lit.filter((u) => u.vote === '承認').length;
   const j = lit.filter((u) => u.vote === '否決').length;
   const b = lit.filter((u) => u.vote === '棄権').length;
-  const deliberating = phase === 'deliberating';
+  const deliberating = phase === 'deliberating' || phase === 'searching';
 
   return (
     <div className={`hub hub--${phase}`}>
@@ -39,7 +39,11 @@ export function Hub({ phase, rule, shown, elapsedMs }: Props) {
           </div>
         )}
         <div className="tag hub-legend">
-          {deliberating ? `T+ ELAPSED · ${lit.length}/3 IN` : 'APR · REJ · ABS'}
+          {phase === 'searching'
+            ? 'T+ ELAPSED · SEARCH'
+            : deliberating
+              ? `T+ ELAPSED · ${lit.length}/3 IN`
+              : 'APR · REJ · ABS'}
         </div>
       </div>
     </div>

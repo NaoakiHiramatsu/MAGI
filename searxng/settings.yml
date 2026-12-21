@@ -1,0 +1,16 @@
+# SearXNG settings for MAGI (only the differences from the defaults).
+# Setting names can change between SearXNG versions: check the official docs when upgrading.
+use_default_settings: true
+
+server:
+  # overridden by the SEARXNG_SECRET environment variable (docker-compose.searxng.yml)
+  secret_key: "overridden-by-SEARXNG_SECRET"
+  limiter: false # internal use only (not published outside the Docker network)
+  image_proxy: false
+
+search:
+  safe_search: 1
+  default_lang: "ja"
+  formats:
+    - html
+    - json # disabled by default; without it format=json returns 403

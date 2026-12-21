@@ -1,0 +1,23 @@
+# SearXNG for MAGI external reference (/webhook/magi-search).
+# Internal only: no ports are published. n8n reaches it as http://searxng:8080 on the shared network.
+#
+#   docker network create magi_net
+#   docker network connect magi_net <n8n container>      # e.g. oshilab-n8n
+#   docker compose -f docker-compose.searxng.yml up -d
+#
+# SEARXNG_SECRET is read from .env (see .env.example).
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: searxng
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?set SEARXNG_SECRET in .env}
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    networks:
+      - magi_net
+
+networks:
+  magi_net:
+    external: true

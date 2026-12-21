@@ -28,6 +28,67 @@ n8n がなくても画面を確認できます。モックモードで開くに�
 
 画面右上の `MODE` 欄に `SEQ` / `BATCH` と表示されます。URL の `?mode=batch` / `?mode=sequential` で一時的に切り替えられます。
 
+## 外部参照（ウェブ検索）
+
+審議の前に、ユニットごとの観点でウェブを検索し、その結果を判断材料として各ユニットに渡せます。小型モデルは知識が少なく古いため、外部の情報で理由を具体的にするのが目的です。
+
+- 議題入力欄の「外部参照」で ON / OFF を切り替えます。初期値は OFF で、最後の選択はブラウザに保存されます
+- sequential モード専用です（batch の `/webhook/magi` には組み込んでいません）
+- ON のときの流れ：`/api/magi-search` を1回呼ぶ → 各ユニットの `/api/magi-unit` に、そのユニットの検索結果を `context` として渡す
+- 検索語は n8n の Code ノードで作ります（モデルには考えさせません）。議題から記号を除いた先頭60字に、人格ごとの追加語を足します
+
+  | ユニット | 観点 | 追加語 |
+  | --- | --- | --- |
+  | MELCHIOR-1 | データと費用対効果 | データ 統計 費用 |
+  | BALTHASAR-2 | 安全とリスク | リスク 安全 影響 |
+  | CASPER-3 | 人の受け止め方 | 評判 口コミ 体験談 |
+
+- 1ユニットに渡すのは、上位5件・要約文200字まで・合計1500字までです。URL はモデルに渡さず、画面にだけ表示します
+- 検索が失敗しても審議は止まりません。そのユニットは参考資料なしで審議します
+
+> **注意**：外部参照 ON では、議題文がそのまま検索エンジンに送られます。社外秘の内容を含む議題では OFF にしてください。
+
+### SearXNG の構築
+
+検索エンジンにはセルフホストの SearXNG を使います。外部には公開せず、n8n と同じ Docker ネットワーク内に置いて `http://searxng:8080` で呼びます。
+
+1. `.env` に `SEARXNG_SECRET`（長いランダム文字列）を書きます
+
+   ```bash
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+   ```
+
+2. 共有ネットワークを作り、n8n のコンテナをつなぎます（n8n の再起動は不要です）
+
+   ```bash
+   docker network create magi_net
+   docker network connect magi_net oshilab-n8n
+   ```
+
+3. SearXNG を起動します
+
+   ```bash
+   docker compose -f docker-compose.searxng.yml up -d
+   ```
+
+4. n8n のコンテナ内から JSON が返ることを確認します
+
+   ```bash
+   docker exec oshilab-n8n wget -qO- "http://searxng:8080/search?q=test&format=json" | head -c 300
+   ```
+
+設定は [searxng/settings.yml](searxng/settings.yml) です。`search.formats` に `json` がないと `format=json` が 403 になります。SearXNG の設定項目はバージョンで変わることがあるため、更新時は公式ドキュメントを確認してください。
+
+### 画面での表示
+
+- **検索中**：中央の表示が「外部参照中（SEARCHING）」になり、各パネルの REF 欄に自分の検索語が1文字ずつ表示されます。経過時間は検索開始から数えます
+- **検索完了**：REF 欄に取得件数（例：`5 RECORDS`）が出ます。失敗したユニットは `NO SIGNAL` です
+- **結果**：審議記録の理由の下に参考資料の一覧が出ます。クリックすると新しいタブで開きます。モデルが参照したと申告した資料（`sources`、または理由中の `[番号]`）は強調し、それ以外は暗く表示します。理由の中の `[1]` などにマウスを乗せると、その資料が強調されます
+- `/magi-search` 自体が失敗した場合は、3ユニットとも参考資料なしで審議し、決議の下に「外部参照失敗」と表示します
+- 検索語と参考資料は履歴にも保存されます
+
+UI が検索中に表示する検索語は、n8n と同じルールでブラウザ側でも作った予測値です（`src/config.ts` の `terms`）。追加語を変えるときは、n8n の「検索語生成」ノードの `ADD_TERMS` と一緒に変えてください。
+
 ## .env の設定
 
 `.env.example` を `.env` にコピーして編集します（`.env` がなくても既定値で動きます）。変更したら `npm run dev` を再起動してください。
@@ -37,6 +98,8 @@ n8n がなくても画面を確認できます。モックモードで開くに�
 | `N8N_BASE_URL` | `http://localhost:5678` | n8n の URL。dev server のプロキシ先として使い、ブラウザには公開されません |
 | `N8N_UNIT_WEBHOOK_PATH` | `/webhook/magi-unit` | sequential モードの Webhook。テスト用 URL は `/webhook-test/magi-unit` |
 | `N8N_WEBHOOK_PATH` | `/webhook/magi` | batch モードの Webhook。テスト用 URL は `/webhook-test/magi` |
+| `N8N_SEARCH_WEBHOOK_PATH` | `/webhook/magi-search` | 外部参照の Webhook。テスト用 URL は `/webhook-test/magi-search` |
+| `SEARXNG_SECRET` | なし | SearXNG の秘密鍵（`docker-compose.searxng.yml` が読みます） |
 | `VITE_API_MODE` | `sequential` | `sequential` または `batch` |
 | `VITE_USE_MOCK` | `false` | `true` にするとモックデータで動作し、n8n を呼びません |
 
@@ -55,6 +118,7 @@ n8n がなくても画面を確認できます。モックモードで開くに�
 | --- | --- | --- | --- |
 | `MAGI_unit_workflow.json` | MAGI 単体審議 (Ollama) | `POST /webhook/magi-unit` | sequential（既定） |
 | `MAGI_decision_system.json` | MAGI 決裁システム (Ollama) | `POST /webhook/magi` | batch |
+| `MAGI_search_workflow.json` | MAGI 外部参照 (SearXNG) | `POST /webhook/magi-search` | 外部参照 ON のとき |
 
 1. 使うモードのワークフローを n8n にインポートします（両方入れても問題ありません）
 2. ワークフローを公開します（n8n 2.x は右上の **Publish**、1.x は **Active** トグル）
@@ -66,16 +130,44 @@ n8n がなくても画面を確認できます。モックモードで開くに�
 リクエスト：
 
 ```json
-{ "proposal": "議題テキスト", "unit": "MELCHIOR-1" | "BALTHASAR-2" | "CASPER-3" }
+{ "proposal": "議題テキスト", "unit": "MELCHIOR-1" | "BALTHASAR-2" | "CASPER-3",
+  "context": "[1] タイトル\n要約文\n\n[2] ..." }
 ```
+
+`context` は省略できます。省略したときの動作は外部参照の追加前とまったく同じです。`context` があるときだけ、次のように動きます。
+
+- 1500字で切り詰め、`【` `】` を別の記号に置き換えます
+- ユーザーメッセージに参考資料を付けます
+- 出力スキーマに `sources` を必須項目として追加します
+- Ollama の `num_ctx` を 4096 にします
 
 レスポンス：
 
 ```json
 { "unit": "MELCHIOR-1", "persona": "科学者", "model": "phi4-mini:latest",
   "vote": "承認" | "否決" | "棄権", "confidence": 80, "reason": "...", "thinking": "..." | null,
+  "used_context": true, "sources": [1, 3],
   "proposal": "...", "decided_at": "ISO8601" }
 ```
+
+`sources` は、モデルが申告した資料番号（`sources` と、理由中の `[番号]`）から、`context` に実在する番号だけを残したものです。`context` がないときは空配列です。
+
+### 外部参照 Webhook の仕様
+
+リクエスト：`{ "proposal": "議題テキスト", "units": ["MELCHIOR-1", "BALTHASAR-2", "CASPER-3"] }`（`units` は省略でき、省略時は3ユニットすべて）
+
+レスポンス：
+
+```json
+{ "proposal": "...", "searched_at": "ISO8601",
+  "units": {
+    "MELCHIOR-1": { "query": "検索語",
+      "results": [{ "id": 1, "title": "...", "url": "https://...", "snippet": "...", "engine": "..." }],
+      "context": "[1] タイトル\n要約文\n\n[2] ...", "error": null },
+    "BALTHASAR-2": { "...": "..." }, "CASPER-3": { "...": "..." } } }
+```
+
+`error` が null 以外ならそのユニットの検索は失敗しています（SearXNG に接続できない、タイムアウト15秒、JSON 出力が無効で 403 など）。件数、文字数、追加語、SearXNG の URL は、各 Code ノードの先頭にある定数で変更できます。
 
 ### モデル・プロンプトの変更
 
@@ -84,6 +176,8 @@ n8n がなくても画面を確認できます。モックモードで開くに�
 ```bash
 node n8n/build-unit-workflow.mjs
 ```
+
+外部参照のワークフローは `node n8n/build-search-workflow.mjs` で作り直せます（SearXNG の URL は環境変数 `SEARXNG_URL` で変更できます）。
 
 n8n 上で直接編集する場合は、「単体整形」ノードの先頭にある `OLLAMA_URL`、`KEEP_ALIVE`、`UNITS`（人格・モデル・プロンプト）を書き換えます。
 
@@ -136,15 +230,21 @@ n8n を Docker で動かしている場合、コンテナ内の `localhost` は�
 - **「回線未確立」になる**：使っているモードのワークフローがインポートされていないか、公開されていません。sequential モードには `MAGI_unit_workflow.json` が必要です
 - **「通信途絶」になる**：n8n が起動しているか、`N8N_BASE_URL` が正しいか確認してください。dev server のコンソールに `[magi-proxy]` で始まるログが出ます
 - **全ユニットが棄権になり、理由が `ECONNREFUSED`**：n8n から Ollama に届いていません。上の「Ollama の接続先」を確認してください
+- **REF 欄が全ユニット `NO SIGNAL` になる**：SearXNG が起動していないか、n8n と同じネットワークにつながっていません。上の「SearXNG の構築」の手順4で確認してください。詳しい原因は審議記録の参考資料欄に表示されます
+- **「外部参照失敗」と出る**：`MAGI_search_workflow.json` がインポートされていないか、公開されていません
 - **補足**：n8n はブラウザ由来の `Origin` ヘッダーが付いた Webhook リクエストを 500 で拒否します。このため、プロキシで `Origin` と `Referer` を外してから転送しています（`vite.config.ts`）
 
 ## 構成
 
 ```
-vite.config.ts               /api/magi-unit, /api/magi → n8n のプロキシ（.env から読み込み）
+vite.config.ts               /api/magi-unit, /api/magi-search, /api/magi → n8n のプロキシ（.env から読み込み）
 MAGI_unit_workflow.json      n8n：単体審議ワークフロー（sequential）
 MAGI_decision_system.json    n8n：一括審議ワークフロー（batch）
+MAGI_search_workflow.json    n8n：外部参照ワークフロー（SearXNG）
 n8n/build-unit-workflow.mjs  batch 側から単体審議ワークフローを生成
+n8n/build-search-workflow.mjs 外部参照ワークフローを生成
+docker-compose.searxng.yml   SearXNG（内部ネットワークのみ）
+searxng/settings.yml         SearXNG の設定
 n8n/aggregate.js             batch 側「決議集計」ノードのコード
 src/config.ts                モック／モード切替、ユニット定義、演出間隔
 src/api.ts                   API 呼び出し、レスポンスの正規化、決議計算、エラー分類

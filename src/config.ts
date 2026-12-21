@@ -15,6 +15,9 @@ function resolveMock(): boolean {
 export const USE_MOCK = resolveMock();
 export const API_ENDPOINT = '/api/magi';
 export const UNIT_ENDPOINT = '/api/magi-unit';
+export const SEARCH_ENDPOINT = '/api/magi-search';
+/** localStorage key for the last 外部参照 ON/OFF choice. */
+export const SEARCH_PREF_KEY = 'magi.search.v1';
 
 /** sequential = one webhook call per unit (progressive reveal); batch = single call. ?mode=batch overrides. */
 function resolveMode(): 'sequential' | 'batch' {
@@ -37,14 +40,31 @@ export interface UnitDef {
   persona: string;
   model: string;
   code: string;
+  /** Search terms appended to the proposal (same as ADD_TERMS in the n8n 検索語生成 node). */
+  terms: string;
 }
 
 /** Order = reveal order (same as backend aggregation order). */
 export const UNIT_DEFS: UnitDef[] = [
-  { unit: 'MELCHIOR-1', name: 'MELCHIOR', num: '1', persona: '科学者', model: 'phi4-mini:latest', code: '473-M' },
-  { unit: 'BALTHASAR-2', name: 'BALTHASAR', num: '2', persona: '母', model: 'gemma3:1b', code: '219-B' },
-  { unit: 'CASPER-3', name: 'CASPER', num: '3', persona: '女', model: 'qwen3:1.7b', code: '806-C' },
+  { unit: 'MELCHIOR-1', name: 'MELCHIOR', num: '1', persona: '科学者', model: 'phi4-mini:latest', code: '473-M', terms: 'データ 統計 費用' },
+  { unit: 'BALTHASAR-2', name: 'BALTHASAR', num: '2', persona: '母', model: 'gemma3:1b', code: '219-B', terms: 'リスク 安全 影響' },
+  { unit: 'CASPER-3', name: 'CASPER', num: '3', persona: '女', model: 'qwen3:1.7b', code: '806-C', terms: '評判 口コミ 体験談' },
 ];
+
+const QUERY_SYMBOLS = /[\r\n\t「」『』（）()[\]{}【】〔〕〈〉《》<>＜＞"'“”‘’・、。，．,.!?！？:：;；/\\|#＃*＊~〜…_=+＋^]/g;
+const QUERY_BASE_MAX = 60;
+
+/**
+ * Predicts the query n8n will build (shown while searching, before the real one comes back).
+ * Mirrors the 検索語生成 node: symbols -> space, collapse spaces, first 60 chars + unit terms.
+ */
+export function buildQuery(proposal: string, def: UnitDef): string {
+  const base = Array.from(proposal.replace(QUERY_SYMBOLS, ' ').replace(/\s+/g, ' ').trim())
+    .slice(0, QUERY_BASE_MAX)
+    .join('')
+    .trim();
+  return `${base} ${def.terms}`.trim();
+}
 
 export const RULE_LABEL: Record<Rule, string> = {
   majority: '多数決',

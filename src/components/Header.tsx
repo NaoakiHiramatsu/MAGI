@@ -4,6 +4,7 @@ import type { Phase } from '../types';
 
 const PHASE_CODE: Record<Phase, string> = {
   idle: 'STBY',
+  searching: 'SRCH',
   deliberating: 'PROC',
   revealing: 'TALY',
   done: 'RSLV',
@@ -24,7 +25,7 @@ function Clock() {
   );
 }
 
-export function Header({ phase }: { phase: Phase }) {
+export function Header({ phase, searchOn }: { phase: Phase; searchOn: boolean }) {
   return (
     <header className="top">
       <div className="top-brand">
@@ -45,6 +46,10 @@ export function Header({ phase }: { phase: Phase }) {
         <div>
           <dt>MODE</dt>
           <dd>{API_MODE === 'sequential' ? 'SEQ' : 'BATCH'}</dd>
+        </div>
+        <div>
+          <dt>REF</dt>
+          <dd className={searchOn ? 'is-live' : undefined}>{searchOn ? 'ON' : 'OFF'}</dd>
         </div>
         <div>
           <dt>STATE</dt>

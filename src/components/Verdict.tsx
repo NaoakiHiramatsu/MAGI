@@ -14,6 +14,30 @@ interface Props {
   doneCount?: number;
 }
 
+function ExternalNote({ result }: { result: MagiResult }) {
+  if (result.external === 'failed') {
+    return (
+      <div className="verdict-note is-failed">
+        <span className="jp">外部参照失敗</span>
+        <span className="tag">REF LINK DOWN · DELIBERATED WITHOUT SOURCES</span>
+      </div>
+    );
+  }
+  if (result.external === 'ok') {
+    const lost = result.units.filter((u) => u.search?.error).length;
+    const total = result.units.reduce((n, u) => n + (u.search?.results.length ?? 0), 0);
+    return (
+      <div className={`verdict-note${lost ? ' is-partial' : ''}`}>
+        <span className="jp">外部参照あり</span>
+        <span className="tag">
+          {total} RECORDS{lost ? ` · ${lost} UNIT${lost > 1 ? 'S' : ''} NO SIGNAL` : ''}
+        </span>
+      </div>
+    );
+  }
+  return null;
+}
+
 const ERROR_TEXT: Record<MagiError['kind'], { main: string; sub: string; hint: string }> = {
   network: {
     main: '通信途絶',
@@ -72,14 +96,17 @@ export function Verdict({ phase, result, verdictShown, error, elapsedMs, activeU
           <span className="c-r">否決 {result.reject}</span>
           <span className="c-b">棄権 {result.abstain}</span>
         </div>
+        <ExternalNote result={result} />
       </section>
     );
   }
 
   const label =
-    phase === 'deliberating' ? '審議中' : phase === 'revealing' || phase === 'done' ? '集計中' : '待機中';
+    phase === 'searching' ? '外部参照中' : phase === 'deliberating' ? '審議中' : phase === 'revealing' || phase === 'done' ? '集計中' : '待機中';
   const sub =
-    phase === 'deliberating'
+    phase === 'searching'
+      ? 'SEARCHING — COLLECTING EXTERNAL RECORDS'
+      : phase === 'deliberating'
       ? activeUnit
         ? `${activeUnit} PROCESSING — ${doneCount}/3 RESOLVED`
         : 'DELIBERATION IN PROGRESS — DO NOT DISCONNECT'
@@ -87,7 +114,10 @@ export function Verdict({ phase, result, verdictShown, error, elapsedMs, activeU
         ? 'AWAITING PROPOSAL'
         : 'TALLYING VOTES';
   return (
-    <section className={`verdict verdict--pending verdict--${phase}`} aria-live="polite">
+    <section
+      className={`verdict verdict--pending verdict--${phase}${phase === 'searching' ? ' verdict--deliberating' : ''}`}
+      aria-live="polite"
+    >
       <div className="verdict-label tag">RESOLUTION · PENDING</div>
       <div className="verdict-main small">{label}</div>
       <div className="verdict-sub">{sub}</div>
