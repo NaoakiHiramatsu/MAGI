@@ -1,9 +1,9 @@
 import { UNIT_DEFS } from '../config';
-import type { MagiResult } from '../types';
+import { formatElapsed } from '../format';
+import type { UnitResult } from '../types';
 
 interface Props {
-  result: MagiResult | null;
-  revealed: number;
+  shown: (UnitResult | null)[];
   selected: string | null;
   onSelect: (unit: string) => void;
 }
@@ -33,7 +33,7 @@ function ThinkLog({ text }: { text: string | null | undefined }) {
   );
 }
 
-export function UnitLog({ result, revealed, selected, onSelect }: Props) {
+export function UnitLog({ shown, selected, onSelect }: Props) {
   return (
     <section className="log" aria-label="各ユニットの判断理由">
       <header className="section-head">
@@ -42,7 +42,7 @@ export function UnitLog({ result, revealed, selected, onSelect }: Props) {
       </header>
       <ul>
         {UNIT_DEFS.map((def, i) => {
-          const data = result && i < revealed ? result.units[i] : null;
+          const data = shown[i];
           const open = selected === def.unit;
           const panelId = `log-${def.unit}`;
           return (
@@ -79,6 +79,7 @@ export function UnitLog({ result, revealed, selected, onSelect }: Props) {
                     <p className="log-reason">{data.reason || '（理由の記載なし）'}</p>
                     <div className="tag">
                       MODEL: {data.model ?? 'N/A'} · CONFIDENCE: {data.confidence}/100
+                      {data.durationMs !== undefined && ` · TIME: ${formatElapsed(data.durationMs)}`}
                     </div>
                     <ThinkLog text={data.thinking} />
                   </>

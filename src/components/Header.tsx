@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { USE_MOCK } from '../config';
+import { API_MODE, USE_MOCK } from '../config';
 import type { Phase } from '../types';
 
 const PHASE_CODE: Record<Phase, string> = {
@@ -41,6 +41,10 @@ export function Header({ phase }: { phase: Phase }) {
         <div>
           <dt>LINK</dt>
           <dd className={USE_MOCK ? 'is-mock' : 'is-live'}>{USE_MOCK ? 'MOCK' : 'LIVE'}</dd>
+        </div>
+        <div>
+          <dt>MODE</dt>
+          <dd>{API_MODE === 'sequential' ? 'SEQ' : 'BATCH'}</dd>
         </div>
         <div>
           <dt>STATE</dt>

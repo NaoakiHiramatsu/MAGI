@@ -11,6 +11,8 @@ export interface UnitResult {
   reason: string;
   /** Model's thinking trace (Ollama message.thinking / <think>). null = model doesn't think or backend doesn't send it. */
   thinking: string | null;
+  /** UI-side: how long this unit took (sequential mode only). */
+  durationMs?: number;
 }
 
 export interface MagiResult {
@@ -35,6 +37,7 @@ export type Phase = 'idle' | 'deliberating' | 'revealing' | 'done' | 'error';
 
 export type UnitState =
   | 'idle'
+  | 'queued'
   | 'thinking'
   | 'collating'
   | 'approve'

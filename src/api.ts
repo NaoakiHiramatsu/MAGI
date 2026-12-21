@@ -1,4 +1,4 @@
-import { API_ENDPOINT, RULE_NEED, UNIT_DEFS } from './config';
+import { API_ENDPOINT, RULE_NEED, UNIT_DEFS, UNIT_ENDPOINT, type UnitDef } from './config';
 import type { Decision, MagiResult, Rule, UnitResult, Vote } from './types';
 
 export type MagiErrorKind = 'network' | 'http' | 'notfound' | 'parse' | 'aborted';
@@ -27,7 +27,25 @@ function toVote(v: unknown): Vote {
   return '棄権';
 }
 
-/** Defensive normalization: always returns exactly 3 units in UNIT_DEFS order. */
+/** Normalizes one unit object; a missing unit becomes an abstention. */
+export function normalizeUnit(def: UnitDef, raw: unknown): UnitResult {
+  const u = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  if (!u) {
+    return { unit: def.unit, persona: def.persona, model: null, vote: '棄権', confidence: 0, reason: '応答なし', thinking: null };
+  }
+  return {
+    unit: def.unit,
+    persona: String(u.persona || def.persona),
+    model: u.model ? String(u.model) : null,
+    vote: toVote(u.vote),
+    confidence: Math.max(0, Math.min(100, Math.round(Number(u.confidence) || 0))),
+    reason: String(u.reason ?? ''),
+    thinking: typeof u.thinking === 'string' && u.thinking.trim() ? u.thinking.trim() : null,
+    ...(typeof u.durationMs === 'number' ? { durationMs: u.durationMs } : {}),
+  };
+}
+
+/** Defensive normalization: always returns exactly 3 units in UNIT_DEFS order; decision derived from rule if absent. */
 export function normalizeResult(raw: unknown, fallbackProposal: string, fallbackRule: Rule): MagiResult {
   // n8n may wrap the item in an array depending on respond settings
   const obj = (Array.isArray(raw) ? raw[0] : raw) as Record<string, unknown> | null;
@@ -36,21 +54,7 @@ export function normalizeResult(raw: unknown, fallbackProposal: string, fallback
   const rawUnits = Array.isArray(obj.units) ? (obj.units as Record<string, unknown>[]) : [];
   if (rawUnits.length === 0) throw new MagiError('parse', 'units missing');
 
-  const units: UnitResult[] = UNIT_DEFS.map((def) => {
-    const u = rawUnits.find((x) => x && String(x.unit) === def.unit);
-    if (!u) {
-      return { unit: def.unit, persona: def.persona, model: null, vote: '棄権', confidence: 0, reason: '応答なし', thinking: null };
-    }
-    return {
-      unit: def.unit,
-      persona: String(u.persona || def.persona),
-      model: u.model ? String(u.model) : null,
-      vote: toVote(u.vote),
-      confidence: Math.max(0, Math.min(100, Math.round(Number(u.confidence) || 0))),
-      reason: String(u.reason ?? ''),
-      thinking: typeof u.thinking === 'string' && u.thinking.trim() ? u.thinking.trim() : null,
-    };
-  });
+  const units = UNIT_DEFS.map((def) => normalizeUnit(def, rawUnits.find((x) => x && String(x.unit) === def.unit)));
 
   const rule: Rule = obj.rule === 'unanimous' ? 'unanimous' : obj.rule === 'majority' ? 'majority' : fallbackRule;
   const approve = units.filter((u) => u.vote === '承認').length;
@@ -71,14 +75,14 @@ export function normalizeResult(raw: unknown, fallbackProposal: string, fallback
   };
 }
 
-/** Live call. Deliberately no timeout: local LLMs may take minutes. Only an operator abort cancels. */
-export async function deliberate(proposal: string, rule: Rule, signal: AbortSignal): Promise<MagiResult> {
+/** POST JSON with no timeout (local LLMs may take minutes); only an operator abort cancels. */
+async function postJson(url: string, payload: unknown, signal: AbortSignal): Promise<unknown> {
   let res: Response;
   try {
-    res = await fetch(API_ENDPOINT, {
+    res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ proposal, rule }),
+      body: JSON.stringify(payload),
       signal,
     });
   } catch (e) {
@@ -98,11 +102,28 @@ export async function deliberate(proposal: string, rule: Rule, signal: AbortSign
     throw toMagiError(e);
   }
   if (!text.trim()) throw new MagiError('parse', 'empty response', res.status);
-  let json: unknown;
   try {
-    json = JSON.parse(text);
+    return JSON.parse(text);
   } catch {
     throw new MagiError('parse', 'invalid JSON', res.status);
   }
+}
+
+/** Batch mode: one call, all three units. */
+export async function deliberate(proposal: string, rule: Rule, signal: AbortSignal): Promise<MagiResult> {
+  const json = await postJson(API_ENDPOINT, { proposal, rule }, signal);
   return normalizeResult(json, proposal, rule);
+}
+
+/** Sequential mode: one unit per call. */
+export async function deliberateUnit(proposal: string, def: UnitDef, signal: AbortSignal): Promise<UnitResult> {
+  const json = await postJson(UNIT_ENDPOINT, { proposal, unit: def.unit }, signal);
+  const obj = Array.isArray(json) ? json[0] : json;
+  if (!obj || typeof obj !== 'object') throw new MagiError('parse', 'response is not an object');
+  return normalizeUnit(def, obj);
+}
+
+/** Builds the final result from per-unit answers (same rule logic as the n8n aggregation node). */
+export function assembleResult(proposal: string, rule: Rule, units: UnitResult[]): MagiResult {
+  return normalizeResult({ proposal, rule, units, decided_at: new Date().toISOString() }, proposal, rule);
 }

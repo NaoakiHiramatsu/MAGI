@@ -1,5 +1,6 @@
-import { MagiError, normalizeResult } from './api';
-import type { MagiResult, Rule, Vote } from './types';
+import { MagiError, normalizeResult, normalizeUnit } from './api';
+import { UNIT_DEFS } from './config';
+import type { MagiResult, Rule, UnitResult, Vote } from './types';
 
 type Row = [vote: Vote, confidence: number, reason: string];
 
@@ -98,27 +99,46 @@ export function mockDeliberate(
   scenarioId: string,
   signal: AbortSignal,
 ): Promise<MagiResult> {
-  const sc = MOCK_SCENARIOS.find((s) => s.id === scenarioId) ?? MOCK_SCENARIOS[0];
+  const sc = findScenario(scenarioId);
+  return delay(sc.delayMs, signal).then(() => {
+    if (sc.error) throw sc.error();
+    const raw = { proposal, rule, units: [0, 1, 2].map((i) => rawUnit(sc, i)), decided_at: new Date().toISOString() };
+    // decision is derived from the rule, same as the backend
+    return normalizeResult(raw, proposal, rule);
+  });
+}
+
+/** Sequential mode mock: one unit per call. BALTHASAR is the slow one, like gemma4 in reality. */
+const UNIT_WEIGHT = [0.3, 0.45, 0.25];
+export function mockUnit(unitIndex: number, scenarioId: string, signal: AbortSignal): Promise<UnitResult> {
+  const sc = findScenario(scenarioId);
+  return delay(sc.delayMs * UNIT_WEIGHT[unitIndex], signal).then(() => {
+    if (sc.error) throw sc.error();
+    return normalizeUnit(UNIT_DEFS[unitIndex], rawUnit(sc, unitIndex));
+  });
+}
+
+function findScenario(id: string): MockScenario {
+  return MOCK_SCENARIOS.find((s) => s.id === id) ?? MOCK_SCENARIOS[0];
+}
+
+function rawUnit(sc: MockScenario, i: number) {
+  const [vote, confidence, reason] = sc.rows![i];
+  return {
+    unit: UNITS[i],
+    persona: PERSONAS[i],
+    model: vote === '棄権' ? null : MODELS[i],
+    vote,
+    confidence,
+    reason,
+    thinking: vote === '棄権' ? null : THINKING[i],
+  };
+}
+
+function delay(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const t = window.setTimeout(() => {
-      if (sc.error) return reject(sc.error());
-      const raw = {
-        proposal,
-        rule,
-        units: sc.rows!.map(([vote, confidence, reason], i) => ({
-          unit: UNITS[i],
-          persona: PERSONAS[i],
-          model: vote === '棄権' ? null : MODELS[i],
-          vote,
-          confidence,
-          reason,
-          thinking: vote === '棄権' ? null : THINKING[i],
-        })),
-        decided_at: new Date().toISOString(),
-      };
-      // decision is derived from the rule, same as the backend
-      resolve(normalizeResult(raw, proposal, rule));
-    }, sc.delayMs);
+    if (signal.aborted) return reject(new MagiError('aborted', 'aborted by operator'));
+    const t = window.setTimeout(resolve, ms);
     signal.addEventListener('abort', () => {
       window.clearTimeout(t);
       reject(new MagiError('aborted', 'aborted by operator'));

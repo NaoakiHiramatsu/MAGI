@@ -14,6 +14,19 @@ function resolveMock(): boolean {
 
 export const USE_MOCK = resolveMock();
 export const API_ENDPOINT = '/api/magi';
+export const UNIT_ENDPOINT = '/api/magi-unit';
+
+/** sequential = one webhook call per unit (progressive reveal); batch = single call. ?mode=batch overrides. */
+function resolveMode(): 'sequential' | 'batch' {
+  try {
+    const q = new URLSearchParams(window.location.search).get('mode');
+    if (q === 'batch' || q === 'sequential') return q;
+  } catch {
+    /* ignore */
+  }
+  return import.meta.env.VITE_API_MODE === 'batch' ? 'batch' : 'sequential';
+}
+export const API_MODE = resolveMode();
 export const REVEAL_INTERVAL_MS = 400;
 export const HISTORY_LIMIT = 30;
 

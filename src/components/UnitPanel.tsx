@@ -3,6 +3,7 @@ import type { UnitResult, UnitState } from '../types';
 
 const STATUS_TEXT: Record<UnitState, string> = {
   idle: '待機',
+  queued: '順番待ち',
   thinking: '審議中',
   collating: '照合中',
   approve: '承認',
@@ -13,6 +14,7 @@ const STATUS_TEXT: Record<UnitState, string> = {
 
 const STATUS_SUB: Record<UnitState, string> = {
   idle: 'STANDBY',
+  queued: 'QUEUED',
   thinking: 'PROCESSING',
   collating: 'COLLATING',
   approve: 'APPROVE',

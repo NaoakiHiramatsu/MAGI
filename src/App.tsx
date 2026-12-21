@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { deliberate, MagiError, toMagiError } from './api';
-import { HISTORY_LIMIT, REVEAL_INTERVAL_MS, UNIT_DEFS, USE_MOCK } from './config';
+import { assembleResult, deliberate, deliberateUnit, MagiError, toMagiError } from './api';
+import { API_MODE, HISTORY_LIMIT, REVEAL_INTERVAL_MS, UNIT_DEFS, USE_MOCK } from './config';
 import { loadHistory, saveHistory } from './history';
-import { mockDeliberate, MOCK_SCENARIOS } from './mock';
-import type { HistoryEntry, MagiResult, Phase, Rule, UnitState } from './types';
+import { mockDeliberate, mockUnit, MOCK_SCENARIOS } from './mock';
+import type { HistoryEntry, MagiResult, Phase, Rule, UnitResult, UnitState } from './types';
 import { Header } from './components/Header';
 import { ProposalForm } from './components/ProposalForm';
 import { UnitPanel } from './components/UnitPanel';
@@ -13,6 +13,9 @@ import { UnitLog } from './components/UnitLog';
 import { HistoryList } from './components/HistoryList';
 
 const VOTE_STATE = { 承認: 'approve', 否決: 'reject', 棄権: 'abstain' } as const;
+const EMPTY: (UnitResult | null)[] = [null, null, null];
+const REVEAL_LEAD_MS = 300;
+const VERDICT_DELAY_MS = 500;
 
 /** Layout slot for each unit (index into UNIT_DEFS). */
 const SLOTS: { idx: number; slot: 'top' | 'left' | 'right' }[] = [
@@ -35,8 +38,12 @@ export default function App() {
   const [scenario, setScenario] = useState(MOCK_SCENARIOS[0].id);
 
   const [phase, setPhase] = useState<Phase>('idle');
+  /** Final result (all three units + decision). */
   const [result, setResult] = useState<MagiResult | null>(null);
-  const [revealed, setRevealed] = useState(0);
+  /** Units currently lit on screen, by UNIT_DEFS index. */
+  const [shown, setShown] = useState<(UnitResult | null)[]>(EMPTY);
+  /** Unit being processed right now (sequential mode). */
+  const [active, setActive] = useState<number | null>(null);
   const [verdictShown, setVerdictShown] = useState(false);
   const [error, setError] = useState<MagiError | null>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -67,21 +74,33 @@ export default function App() {
     return () => window.clearInterval(t);
   }, [phase]);
 
-  // staggered reveal: units light up one by one, then the verdict
+  // reveal: light up units not yet shown one by one, then the verdict
   useEffect(() => {
     if (phase !== 'revealing' || !result) return;
     const timers: number[] = [];
-    const lead = 300;
-    result.units.forEach((_, i) => {
-      timers.push(window.setTimeout(() => setRevealed(i + 1), lead + i * REVEAL_INTERVAL_MS));
+    const missing = [0, 1, 2].filter((i) => !shown[i]);
+    missing.forEach((i, k) => {
+      timers.push(
+        window.setTimeout(
+          () =>
+            setShown((s) => {
+              const n = [...s];
+              n[i] = result.units[i];
+              return n;
+            }),
+          REVEAL_LEAD_MS + k * REVEAL_INTERVAL_MS,
+        ),
+      );
     });
     timers.push(
       window.setTimeout(() => {
         setVerdictShown(true);
         setPhase('done');
-      }, lead + result.units.length * REVEAL_INTERVAL_MS + 500),
+      }, REVEAL_LEAD_MS + missing.length * REVEAL_INTERVAL_MS + VERDICT_DELAY_MS),
     );
     return () => timers.forEach((t) => window.clearTimeout(t));
+    // `shown` is read once at the start of the reveal on purpose
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, result]);
 
   // abort in-flight request on unmount
@@ -89,11 +108,34 @@ export default function App() {
 
   const resetView = () => {
     setResult(null);
-    setRevealed(0);
+    setShown(EMPTY);
+    setActive(null);
     setVerdictShown(false);
     setError(null);
     setSelected(null);
     setActiveId(null);
+  };
+
+  /** Sequential mode: MELCHIOR -> BALTHASAR -> CASPER, each lit as soon as it answers. */
+  const runSequential = async (text: string, ac: AbortController): Promise<MagiResult | null> => {
+    const got: UnitResult[] = [];
+    for (let i = 0; i < UNIT_DEFS.length; i++) {
+      setActive(i);
+      const t0 = Date.now();
+      const u = USE_MOCK
+        ? await mockUnit(i, scenario, ac.signal)
+        : await deliberateUnit(text, UNIT_DEFS[i], ac.signal);
+      if (abortRef.current !== ac) return null;
+      const timed: UnitResult = { ...u, durationMs: Date.now() - t0 };
+      got.push(timed);
+      setShown((s) => {
+        const n = [...s];
+        n[i] = timed;
+        return n;
+      });
+    }
+    setActive(null);
+    return assembleResult(text, rule, got);
   };
 
   const start = useCallback(async () => {
@@ -110,10 +152,13 @@ export default function App() {
     setPhase('deliberating');
 
     try {
-      const r = USE_MOCK
-        ? await mockDeliberate(text, rule, scenario, ac.signal)
-        : await deliberate(text, rule, ac.signal);
-      if (abortRef.current !== ac) return; // superseded
+      const r =
+        API_MODE === 'sequential'
+          ? await runSequential(text, ac)
+          : USE_MOCK
+            ? await mockDeliberate(text, rule, scenario, ac.signal)
+            : await deliberate(text, rule, ac.signal);
+      if (!r || abortRef.current !== ac) return; // superseded
       const took = Date.now() - startRef.current;
       const entry: HistoryEntry = { ...r, id: newId(), source: USE_MOCK ? 'mock' : 'live', elapsedMs: took };
       setElapsedMs(took);
@@ -123,10 +168,12 @@ export default function App() {
       setPhase('revealing');
     } catch (e) {
       if (abortRef.current !== ac) return;
+      setActive(null);
       setError(toMagiError(e));
       setElapsedMs(Date.now() - startRef.current);
       setPhase('error');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [proposal, rule, scenario, phase]);
 
   const abort = () => abortRef.current?.abort();
@@ -143,17 +190,17 @@ export default function App() {
   };
 
   const unitState = (i: number): UnitState => {
+    const u = shown[i];
+    if (u) return VOTE_STATE[u.vote];
     switch (phase) {
       case 'deliberating':
-        return 'thinking';
+        if (API_MODE === 'batch') return 'thinking';
+        return i === active ? 'thinking' : 'queued';
       case 'error':
         return error?.kind === 'aborted' ? 'idle' : 'offline';
       case 'revealing':
-      case 'done': {
-        const u = result?.units[i];
-        if (!u) return 'offline';
-        return i < revealed ? VOTE_STATE[u.vote] : 'collating';
-      }
+      case 'done':
+        return 'collating';
       default:
         return 'idle';
     }
@@ -193,7 +240,7 @@ export default function App() {
 
           <section className="core" aria-label="MAGI 演算ユニット">
             <div className="core-deco tag" aria-hidden="true">
-              <span>SECTOR 3-C · ARRAY TRIAD</span>
+              <span>SECTOR 3-C · ARRAY TRIAD · {API_MODE === 'sequential' ? 'SERIAL LINK' : 'BATCH LINK'}</span>
               <span>SYNC {phase === 'deliberating' ? 'ACTIVE' : 'NOMINAL'}</span>
             </div>
             <svg className="core-links" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -211,22 +258,30 @@ export default function App() {
                   def={def}
                   index={idx}
                   slot={slot}
-                  data={result?.units[idx] ?? null}
+                  data={shown[idx]}
                   knownModel={knownModels[def.unit]}
                   state={unitState(idx)}
                   selected={selected === def.unit}
                   onSelect={() => {
-                    if (result && idx < revealed) toggleSelect(def.unit);
+                    if (shown[idx]) toggleSelect(def.unit);
                   }}
                 />
               );
             })}
-            <Hub phase={phase} rule={rule} result={result} revealed={revealed} elapsedMs={elapsedMs} />
+            <Hub phase={phase} rule={result?.rule ?? rule} shown={shown} elapsedMs={elapsedMs} />
           </section>
 
-          <Verdict phase={phase} result={result} verdictShown={verdictShown} error={error} elapsedMs={elapsedMs} />
+          <Verdict
+            phase={phase}
+            result={result}
+            verdictShown={verdictShown}
+            error={error}
+            elapsedMs={elapsedMs}
+            activeUnit={active !== null ? UNIT_DEFS[active].unit : null}
+            doneCount={shown.filter(Boolean).length}
+          />
 
-          <UnitLog result={result} revealed={revealed} selected={selected} onSelect={toggleSelect} />
+          <UnitLog shown={shown} selected={selected} onSelect={toggleSelect} />
         </div>
 
         <aside className="col-side">
@@ -244,8 +299,11 @@ export default function App() {
       </main>
 
       <footer className="foot tag">
-        <span>MAGI CONSENSUS TERMINAL · BUILD 0.1.0</span>
-        <span>ENDPOINT {USE_MOCK ? 'MOCK://LOCAL' : '/api/magi → n8n'}</span>
+        <span>MAGI CONSENSUS TERMINAL · BUILD 0.2.0</span>
+        <span>
+          ENDPOINT{' '}
+          {USE_MOCK ? 'MOCK://LOCAL' : API_MODE === 'sequential' ? '/api/magi-unit ×3 → n8n' : '/api/magi → n8n'}
+        </span>
       </footer>
     </div>
   );

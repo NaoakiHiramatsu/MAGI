@@ -9,6 +9,9 @@ interface Props {
   verdictShown: boolean;
   error: MagiError | null;
   elapsedMs: number;
+  /** sequential mode: unit currently processing */
+  activeUnit?: string | null;
+  doneCount?: number;
 }
 
 const ERROR_TEXT: Record<MagiError['kind'], { main: string; sub: string; hint: string }> = {
@@ -39,7 +42,7 @@ const ERROR_TEXT: Record<MagiError['kind'], { main: string; sub: string; hint: s
   },
 };
 
-export function Verdict({ phase, result, verdictShown, error, elapsedMs }: Props) {
+export function Verdict({ phase, result, verdictShown, error, elapsedMs, activeUnit, doneCount = 0 }: Props) {
   if (phase === 'error' && error) {
     const t = ERROR_TEXT[error.kind];
     return (
@@ -77,7 +80,9 @@ export function Verdict({ phase, result, verdictShown, error, elapsedMs }: Props
     phase === 'deliberating' ? '審議中' : phase === 'revealing' || phase === 'done' ? '集計中' : '待機中';
   const sub =
     phase === 'deliberating'
-      ? 'DELIBERATION IN PROGRESS — DO NOT DISCONNECT'
+      ? activeUnit
+        ? `${activeUnit} PROCESSING — ${doneCount}/3 RESOLVED`
+        : 'DELIBERATION IN PROGRESS — DO NOT DISCONNECT'
       : phase === 'idle'
         ? 'AWAITING PROPOSAL'
         : 'TALLYING VOTES';

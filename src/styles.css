@@ -676,8 +676,14 @@ textarea {
 .unit--idle {
   animation: idle-breathe 4.5s ease-in-out infinite;
 }
-.unit--idle .unit-body {
+.unit--idle .unit-body > * {
   opacity: 0.75;
+}
+.unit--queued .unit-body > * {
+  opacity: 0.45;
+}
+.unit--queued .unit-status {
+  border-style: dashed;
 }
 .unit--thinking {
   --uc: var(--orange);
