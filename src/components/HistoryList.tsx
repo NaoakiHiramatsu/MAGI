@@ -37,7 +37,7 @@ export function HistoryList({ entries, activeId, disabled, onOpen, onClear }: Pr
             <li key={e.id}>
               <button
                 type="button"
-                className={`history-item ${e.decision === '可決' ? 'is-pass' : 'is-fail'}${activeId === e.id ? ' is-active' : ''}`}
+                className={`history-item ${e.decision === '可決' ? 'is-pass' : e.decision === '保留' ? 'is-hold' : 'is-fail'}${activeId === e.id ? ' is-active' : ''}`}
                 onClick={() => onOpen(e)}
                 disabled={disabled}
                 title="この審議結果を再表示"

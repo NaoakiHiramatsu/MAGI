@@ -9,7 +9,10 @@
     "preview": "vite preview",
     "setup:searxng": "node scripts/setup-searxng.mjs",
     "apply-config": "node n8n/apply-config.mjs",
-    "restart": "node scripts/restart.mjs"
+    "restart": "node scripts/restart.mjs",
+    "setup:docparser": "node scripts/setup-docparser.mjs",
+    "test:workflow": "node n8n/test-workflow.mjs",
+    "test:docparser": "node scripts/test-docparser.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",

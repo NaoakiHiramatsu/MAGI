@@ -5,7 +5,7 @@
 //   2. export the workflow currently in n8n to backups/ (so edits made in the n8n editor are not lost)
 //   3. import MAGI_workflow.json into n8n (same workflow id = overwrite) and publish it
 //   4. restart the n8n container and wait until it is healthy
-//   5. check that the magi-unit / magi-search webhooks are registered
+//   5. check that the magi-unit / magi-search / magi-document webhooks are registered
 // The UI (npm run dev) reads magi.config.json directly, so it needs no restart.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -107,7 +107,7 @@ log('  n8n is up');
 // 5. webhooks registered? (an empty body fails fast inside the code node: 500 = registered, 404 = not)
 log('5/5 checking webhooks');
 let bad = 0;
-for (const path of ['magi-unit', 'magi-search']) {
+for (const path of ['magi-unit', 'magi-search', 'magi-document']) {
   let status = 0;
   for (let i = 0; i < 10; i++) {
     try {

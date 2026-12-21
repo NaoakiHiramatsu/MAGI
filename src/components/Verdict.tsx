@@ -14,6 +14,39 @@ interface Props {
   doneCount?: number;
 }
 
+function DocNote({ result }: { result: MagiResult }) {
+  switch (result.docRef) {
+    case 'ok': {
+      const refs = new Set(result.units.flatMap((u) => (u.docRefs ?? []).map((r) => r.id))).size;
+      const cited = new Set(result.units.flatMap((u) => (u.sources ?? []).filter((id) => id[0] === 'D'))).size;
+      return (
+        <div className="verdict-note is-doc">
+          <span className="jp">添付資料あり</span>
+          <span className="tag">
+            {refs} REFS · CITED {cited}
+          </span>
+        </div>
+      );
+    }
+    case 'none':
+      return (
+        <div className="verdict-note is-partial">
+          <span className="jp">添付資料未参照</span>
+          <span className="tag">NO USABLE DOCUMENT · DELIBERATED WITHOUT DOCUMENTS</span>
+        </div>
+      );
+    case 'failed':
+      return (
+        <div className="verdict-note is-failed">
+          <span className="jp">添付資料参照失敗</span>
+          <span className="tag">DOC LINK DOWN · DELIBERATED WITHOUT DOCUMENTS</span>
+        </div>
+      );
+    default:
+      return null;
+  }
+}
+
 function ExternalNote({ result }: { result: MagiResult }) {
   if (result.external === 'failed') {
     return (
@@ -82,6 +115,20 @@ export function Verdict({ phase, result, verdictShown, error, elapsedMs, activeU
     );
   }
 
+  if (verdictShown && result && result.decision === '保留') {
+    return (
+      <section className="verdict verdict--hold" aria-live="assertive">
+        <div className="verdict-label tag">RESOLUTION · {RULE_LABEL[result.rule]} · DOC REF REQUIRED</div>
+        <div className="verdict-main">保留</div>
+        <div className="verdict-sub">RESOLUTION SUSPENDED</div>
+        <p className="verdict-hint">
+          {result.holdReason ?? '必須の添付資料を参照できません'}。資料を添付し直すか、添付資料を「参照（ON）」にして再度審議してください。
+        </p>
+        <ExternalNote result={result} />
+      </section>
+    );
+  }
+
   if (verdictShown && result) {
     const pass = result.decision === '可決';
     return (
@@ -96,16 +143,21 @@ export function Verdict({ phase, result, verdictShown, error, elapsedMs, activeU
           <span className="c-r">否決 {result.reject}</span>
           <span className="c-b">棄権 {result.abstain}</span>
         </div>
-        <ExternalNote result={result} />
+        <div className="verdict-notes">
+          <ExternalNote result={result} />
+          <DocNote result={result} />
+        </div>
       </section>
     );
   }
 
   const label =
-    phase === 'searching' ? '外部参照中' : phase === 'deliberating' ? '審議中' : phase === 'revealing' || phase === 'done' ? '集計中' : '待機中';
+    phase === 'searching' ? '外部参照中' : phase === 'docref' ? '資料照合中' : phase === 'deliberating' ? '審議中' : phase === 'revealing' || phase === 'done' ? '集計中' : '待機中';
   const sub =
     phase === 'searching'
       ? 'SEARCHING — COLLECTING EXTERNAL RECORDS'
+      : phase === 'docref'
+        ? 'DOCUMENT REFERENCE — SELECTING PASSAGES PER UNIT'
       : phase === 'deliberating'
       ? activeUnit
         ? `${activeUnit} PROCESSING — ${doneCount}/3 RESOLVED`
@@ -115,7 +167,7 @@ export function Verdict({ phase, result, verdictShown, error, elapsedMs, activeU
         : 'TALLYING VOTES';
   return (
     <section
-      className={`verdict verdict--pending verdict--${phase}${phase === 'searching' ? ' verdict--deliberating' : ''}`}
+      className={`verdict verdict--pending verdict--${phase}${phase === 'searching' || phase === 'docref' ? ' verdict--deliberating' : ''}`}
       aria-live="polite"
     >
       <div className="verdict-label tag">RESOLUTION · PENDING</div>

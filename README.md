@@ -82,6 +82,74 @@ npm run setup:searxng
 
 UI が検索中に表示する検索語は、n8n と同じルールでブラウザ側でも作った予測値です（`src/config.ts` の `terms`）。追加語を変えるときは、n8n の「検索語生成」ノードの `ADD_TERMS` と一緒に変えてください。
 
+## 添付資料参照（DOC REF）
+
+見積書、要件定義書、契約書、収支計画書などのファイルを添付し、各ユニットの判断材料として渡せます。仕様、処理フロー、テスト結果は [docs/document-reference.md](docs/document-reference.md) にまとめています。
+
+- 対応形式：PDF / XLSX / CSV / DOCX / TXT / MD（1ファイル10MBまで、最大5件）。画像・スキャン PDF（OCR）は対象外で、テキストが取れない場合は「NO TEXT」と表示します
+- 解析はローカルの解析サービス（`magi-docparser`）で行い、**資料の内容は外部に送りません**。解析サービスは外部に出られない Docker ネットワーク上で動きます
+- 議題と人格に合わせて、関連する箇所だけを選んで各ユニットに渡します（MELCHIOR は数値・費用、BALTHASAR はリスク・安全、CASPER は利用者・評判を重視）
+- 表データの合計・平均・件数などは、コードで計算してから渡します（モデルに計算させません）。Excel の数式は保存済みの計算結果と併記し、計算結果がなければ「計算結果なし」と書きます
+- 出典は `[D1]` のような ID で示します（ウェブ検索の資料は `[W1]`）。審議記録で、どのファイルのどこ（ページ、シートとセル範囲、行、見出し）を参照したかを確認できます
+- 外部参照（WEB REF）とは独立して切り替えられ、両方を同時に使えます。sequential モード専用です
+
+### 構築
+
+Docker Desktop と n8n を起動した状態で、次の2つを実行します。
+
+```bash
+npm run setup:docparser   # 解析サービスを構築・起動し、n8n とつなぐ
+restart.bat               # n8n に資料用の Webhook を登録する（./restart.sh / npm run restart でも可）
+```
+
+`setup:docparser`（[scripts/setup-docparser.mjs](scripts/setup-docparser.mjs)）は次の処理を順に行います。何度実行しても問題ありません。`-- --dry-run` を付けると手順だけ表示します。
+
+1. 外部に出られない Docker ネットワーク `magi_doc_net` を作る
+2. n8n のコンテナをそのネットワークにつなぐ（n8n の再起動は不要）
+3. `docker compose -f docker-compose.docparser.yml up -d --build` で解析サービスを作って起動する（初回は Python のイメージとライブラリを取得します）
+4. n8n のコンテナから解析サービスに届くことを確認する
+5. 解析サービスからインターネットに出られないことを確認する
+
+### 使い方
+
+1. 議題を入力し、入力欄の下の「添付資料」にファイルをドロップします（「ファイルを選択」でも可）
+2. 各ファイルが DOCUMENT LOADING → ANALYZING DOCUMENTS → DOCUMENT READY と進みます。失敗したファイルには理由が表示されます。× で個別に削除できます
+3. 「添付資料 · DOC REF」を選びます
+
+   | 選択 | 動作 |
+   | --- | --- |
+   | 不使用（OFF） | 添付資料を使いません |
+   | 参照（ON） | 使える資料があれば使います。なければ資料なしで審議し、決議に「添付資料未参照」と表示します |
+   | 必須（REQUIRED） | 使える資料がなければ審議を行わず、決議を「保留」にします |
+
+4. 審議を開始すると、「資料照合中」の段階のあと、各パネルの DOC 欄に参照する箇所の数・文字数・ファイル名が出ます
+5. 結果の審議記録で、参照された箇所が強調されます。理由の中の `[D3]` などにマウスを乗せると、その箇所が光ります
+
+添付ファイルと解析結果はブラウザのメモリにだけ保持し、ページを閉じると消えます。履歴にはファイル名と出典の位置だけが残り、資料の本文は保存しません。
+
+### 設定
+
+`magi.config.json` の次の項目で調整します。変更後は `restart.bat` を実行してください。
+
+| 項目 | 内容 |
+| --- | --- |
+| `context.numCtx` | Ollama の `num_ctx`（既定 4096）。資料を多く載せたいときは 8192 などに上げる（CPU では遅くなる） |
+| `context.outputReserveTokens` / `tokensPerChar` | 出力用に空けるトークン数と、1文字あたりのトークン数の見積もり |
+| `context.webMaxChars` / `docMaxChars` | ウェブ資料・添付資料それぞれの上限文字数（ユニットごと） |
+| `documents.maxFiles` / `maxFileMB` | 添付の件数とサイズの上限（UI） |
+| `documents.maxRefsPerUnit` / `maxCharsPerRef` | 1ユニットに渡す箇所の数と、1箇所の文字数の上限 |
+| `documents.numericUnits` | 数値を優先して選ぶユニット（既定は MELCHIOR-1） |
+| `units.<ID>.docTerms` | 人格ごとに重視する語 |
+
+全体（人格プロンプト・議題・ウェブ資料・添付資料・出力）が `numCtx` に収まらないときは、関連性の低い箇所から外します。外した箇所は審議記録に「モデルには渡していません」と表示されます。解析サービス側の上限（ページ数、セル数、展開後のサイズなど）は `docker-compose.docparser.yml` の環境変数で変更できます。
+
+### テスト
+
+```bash
+npm run test:workflow     # n8n のコードノード（Node.js のみ）
+npm run test:docparser    # 解析サービス（初回のみ: python -m venv docparser/.venv で環境を作り、requirements.txt と pytest を入れる）
+```
+
 ## .env の設定
 
 `.env.example` を `.env` にコピーして編集します（`.env` がなくても既定値で動きます）。変更したら `npm run dev` を再起動してください。
@@ -92,8 +160,10 @@ UI が検索中に表示する検索語は、n8n と同じルールでブラウ�
 | `N8N_UNIT_WEBHOOK_PATH` | `/webhook/magi-unit` | sequential モードの Webhook。テスト用 URL は `/webhook-test/magi-unit` |
 | `N8N_WEBHOOK_PATH` | `/webhook/magi` | batch モードの Webhook。テスト用 URL は `/webhook-test/magi` |
 | `N8N_SEARCH_WEBHOOK_PATH` | `/webhook/magi-search` | 外部参照の Webhook。テスト用 URL は `/webhook-test/magi-search` |
+| `N8N_DOC_WEBHOOK_PATH` | `/webhook/magi-document` | 添付資料の解析の Webhook |
+| `N8N_DOC_CONTEXT_WEBHOOK_PATH` | `/webhook/magi-document-context` | 添付資料の選別の Webhook |
 | `SEARXNG_SECRET` | なし | SearXNG の秘密鍵（`docker-compose.searxng.yml` が読みます） |
-| `N8N_CONTAINER` | 自動検出 | `npm run setup:searxng` が SearXNG のネットワークにつなぐ n8n のコンテナ名 |
+| `N8N_CONTAINER` | 自動検出 | `setup:searxng` / `setup:docparser` / `restart.bat` が操作する n8n のコンテナ名 |
 | `VITE_API_MODE` | `sequential` | `sequential` または `batch` |
 | `VITE_USE_MOCK` | `false` | `true` にするとモックデータで動作し、n8n を呼びません |
 
@@ -108,13 +178,15 @@ UI が検索中に表示する検索語は、n8n と同じルールでブラウ�
 
 ## n8n 側の準備
 
-n8n のワークフローは [MAGI_workflow.json](MAGI_workflow.json) の1つだけです。3つの Webhook がこの中にまとまっています。
+n8n のワークフローは [MAGI_workflow.json](MAGI_workflow.json) の1つだけです。5つの Webhook がこの中にまとまっています。
 
 | Webhook | ノード | 使う場面 |
 | --- | --- | --- |
 | `POST /webhook/magi-unit` | 単体議題受付 → 単体整形 → Ollama 推論 → 単体集計 → 単体回答 | sequential モード（既定）。1回の呼び出しで1ユニット分を審議 |
 | `POST /webhook/magi-search` | 検索議題受付 → 検索語生成 → SearXNG検索 → 結果整形 → 検索回答 | 外部参照 ON のとき |
 | `POST /webhook/magi` | 議題受付 → 議題整形 → MELCHIOR-1 → BALTHASAR-2 → CASPER-3 → 決議集計 → 決議回答 | batch モード。`/webhook/magi-unit` を3回順に呼ぶオーケストレータ |
+| `POST /webhook/magi-document` | 資料受付 → 資料解析整形 → 資料解析 → 資料回答 | 添付時。1ファイルを解析サービスに渡す |
+| `POST /webhook/magi-document-context` | 資料選別受付 → 資料選別整形 → 資料選別 → 資料選別回答 | DOC REF ON / REQUIRED の審議時。ユニットごとに資料を選ぶ |
 
 1. `MAGI_workflow.json` を n8n にインポートします
 2. ワークフローを公開します（n8n 2.x は右上の **Publish**、1.x は **Active** トグル）
@@ -130,26 +202,28 @@ n8n のワークフローは [MAGI_workflow.json](MAGI_workflow.json) の1つだ
 
 ```json
 { "proposal": "議題テキスト", "unit": "MELCHIOR-1" | "BALTHASAR-2" | "CASPER-3",
-  "context": "[1] タイトル\n要約文\n\n[2] ..." }
+  "context": "[W1] タイトル\n要約文\n\n[W2] ...",
+  "doc_context": "[D3] 見積書.pdf / p.2\n本文\n\n[D7] ..." }
 ```
 
-`context` は省略できます。省略したときの動作は外部参照の追加前とまったく同じです。`context` があるときだけ、次のように動きます。
+`context`（ウェブ資料）と `doc_context`（添付資料）は省略できます。両方とも省略したときの動作は、外部参照の追加前とまったく同じです。どちらかがあるときだけ、次のように動きます。
 
-- 1500字で切り詰め、`【` `】` を別の記号に置き換えます
-- ユーザーメッセージに参考資料を付けます
-- 出力スキーマに `sources` を必須項目として追加します
-- Ollama の `num_ctx` を 4096 にします
+- それぞれ上限文字数（`magi.config.json` の `context.webMaxChars` / `docMaxChars`）で切り詰め、`【` `】` を別の記号に置き換えます。旧形式の `[1]` は `[W1]` として扱います
+- 全体が `numCtx` に収まらなければ、関連性の低い箇所から外します（`dropped_refs` で返ります）
+- ユーザーメッセージに「参考資料（ウェブ検索結果）」「添付資料（ユーザー提供）」の見出しで資料を付けます
+- 出力スキーマに `sources`（文字列の配列）を必須項目として追加します
+- Ollama の `num_ctx` を `context.numCtx` にします
 
 レスポンス：
 
 ```json
 { "unit": "MELCHIOR-1", "persona": "科学者", "model": "llama3.2:3b",
   "vote": "承認" | "否決" | "棄権", "confidence": 80, "reason": "...", "thinking": "..." | null,
-  "used_context": true, "sources": [1, 3],
+  "used_context": true, "used_doc_context": true, "sources": ["W1", "D3"], "dropped_refs": [],
   "proposal": "...", "decided_at": "ISO8601" }
 ```
 
-`sources` は、モデルが申告した資料番号（`sources` と、理由中の `[番号]`）から、`context` に実在する番号だけを残したものです。`context` がないときは空配列です。
+`sources` は、モデルが申告した資料 ID（`sources` と、理由中の `[W1]` `[D3]`）から、実際に渡した ID だけを残したものです。資料がないときは空配列です。
 
 ### 外部参照 Webhook の仕様
 
@@ -161,8 +235,8 @@ n8n のワークフローは [MAGI_workflow.json](MAGI_workflow.json) の1つだ
 { "proposal": "...", "searched_at": "ISO8601",
   "units": {
     "MELCHIOR-1": { "query": "検索語",
-      "results": [{ "id": 1, "title": "...", "url": "https://...", "snippet": "...", "engine": "..." }],
-      "context": "[1] タイトル\n要約文\n\n[2] ...", "error": null },
+      "results": [{ "id": "W1", "title": "...", "url": "https://...", "snippet": "...", "engine": "..." }],
+      "context": "[W1] タイトル\n要約文\n\n[W2] ...", "error": null },
     "BALTHASAR-2": { "...": "..." }, "CASPER-3": { "...": "..." } } }
 ```
 
@@ -210,7 +284,7 @@ n8n のワークフローは [MAGI_workflow.json](MAGI_workflow.json) の1つだ
 2. n8n 上の現在のワークフローを `backups/` に書き出す（n8n のエディタで直接編集した内容を失わないため。`backups/` は git 管理外）
 3. `MAGI_workflow.json` を n8n に取り込み（同じ ID のワークフローを上書き）、公開する
 4. n8n のコンテナを再起動し、起動するまで待つ
-5. `/webhook/magi-unit` と `/webhook/magi-search` が登録されているか確認する
+5. `/webhook/magi-unit`、`/webhook/magi-search`、`/webhook/magi-document` が登録されているか確認する
 
 n8n のコンテナは自動で探します。見つからない場合は `.env` に `N8N_CONTAINER=<コンテナ名>` を書いてください。審議中に実行すると、その審議は途中で切れます。
 
@@ -269,15 +343,23 @@ n8n を Docker で動かしている場合、コンテナ内の `localhost` は�
 - **全ユニットが棄権になり、理由が `ECONNREFUSED`**：n8n から Ollama に届いていません。上の「Ollama の接続先」を確認してください
 - **REF 欄が全ユニット `NO SIGNAL` になる**：SearXNG が起動していないか、n8n と同じネットワークにつながっていません。`npm run setup:searxng` を実行してください（最後に接続確認まで行います）。詳しい原因は審議記録の参考資料欄に表示されます
 - **「外部参照失敗」と出る**：`MAGI_workflow.json` がインポートされていないか、公開されていません
+- **添付ファイルが「解析サービスに接続できません」になる**：解析サービスが起動していないか、n8n とつながっていません。`npm run setup:docparser` を実行してください（最後に接続確認まで行います）
+- **添付ファイルが「資料解析の Webhook が未登録です」になる**：`restart.bat` を実行して、最新の `MAGI_workflow.json` を n8n に取り込んでください
+- **PDF が「NO TEXT」になる**：スキャン画像の PDF です。テキストを含む PDF にするか、内容を TXT / DOCX にしてください
 - **補足**：n8n はブラウザ由来の `Origin` ヘッダーが付いた Webhook リクエストを 500 で拒否します。このため、プロキシで `Origin` と `Referer` を外してから転送しています（`vite.config.ts`）
 
 ## 構成
 
 ```
-vite.config.ts               /api/magi-unit, /api/magi-search, /api/magi → n8n のプロキシ（.env から読み込み）
-MAGI_workflow.json           n8n：ワークフロー（magi-unit / magi-search / magi の3 Webhook）
-magi.config.json             モデル・人格プロンプト・検索の追加語・URL（UI とワークフローの共通設定）
+vite.config.ts               /api/magi-* → n8n のプロキシ（.env から読み込み）
+MAGI_workflow.json           n8n：ワークフロー（magi-unit / magi-search / magi / magi-document / magi-document-context）
+magi.config.json             モデル・人格プロンプト・検索の追加語・資料の予算と重み語・URL（UI とワークフローの共通設定）
 n8n/apply-config.mjs         magi.config.json を MAGI_workflow.json に反映（npm run apply-config）
+n8n/test-workflow.mjs        ワークフローのコードノードのテスト（npm run test:workflow）
+docparser/                   添付資料の解析サービス（Python。parsers.py：形式ごとの抽出、selector.py：選別、tests/）
+docker-compose.docparser.yml 解析サービス（外部に出られない内部ネットワークのみ）
+scripts/setup-docparser.mjs  解析サービスのセットアップ（npm run setup:docparser）
+docs/document-reference.md   添付資料参照機能の仕様書・テスト結果
 restart.bat / restart.sh     設定を反映して n8n に取り込み・公開・再起動（scripts/restart.mjs）
 docker-compose.searxng.yml   SearXNG（内部ネットワークのみ）
 scripts/setup-searxng.mjs    SearXNG のセットアップ（npm run setup:searxng）
@@ -286,8 +368,8 @@ src/config.ts                モック／モード切替、ユニット定義（
 src/api.ts                   API 呼び出し、レスポンスの正規化、決議計算、エラー分類
 src/mock.ts                  モックシナリオ
 src/history.ts               localStorage への履歴保存（try/catch 付き）
-src/App.tsx                  状態管理（idle → deliberating → revealing → done / error）
-src/components/              UnitPanel / Hub / Verdict / UnitLog / HistoryList / ProposalForm / Header
+src/App.tsx                  状態管理（idle → searching → docref → deliberating → revealing → done / error）
+src/components/              UnitPanel / Hub / Verdict / UnitLog / HistoryList / ProposalForm / DocumentDrop / Header
 src/styles.css               デザイン一式
 ```
 

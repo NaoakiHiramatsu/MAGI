@@ -1,5 +1,28 @@
-import { API_ENDPOINT, RULE_NEED, SEARCH_ENDPOINT, UNIT_DEFS, UNIT_ENDPOINT, type UnitDef } from './config';
-import type { Decision, ExternalRef, MagiResult, Rule, SearchRecord, UnitResult, UnitSearch, Vote } from './types';
+import {
+  API_ENDPOINT,
+  DOC_CONTEXT_ENDPOINT,
+  DOC_ENDPOINT,
+  RULE_NEED,
+  SEARCH_ENDPOINT,
+  UNIT_DEFS,
+  UNIT_ENDPOINT,
+  type UnitDef,
+} from './config';
+import type {
+  Decision,
+  DocLoc,
+  DocRef,
+  DocRefStatus,
+  ExternalRef,
+  MagiResult,
+  ParsedDoc,
+  Rule,
+  SearchRecord,
+  UnitDocContext,
+  UnitResult,
+  UnitSearch,
+  Vote,
+} from './types';
 
 export type MagiErrorKind = 'network' | 'http' | 'notfound' | 'parse' | 'aborted';
 
@@ -42,7 +65,7 @@ export function normalizeSearch(raw: unknown, fallbackQuery = ''): UnitSearch {
       const url = x && safeUrl(x.url);
       if (!x || !url) return null;
       return {
-        id: Number.isInteger(Number(x.id)) && Number(x.id) > 0 ? Number(x.id) : i + 1,
+        id: toRefId(x.id, 'W') ?? `W${i + 1}`,
         title: String(x.title ?? url),
         url,
         snippet: String(x.snippet ?? ''),
@@ -58,9 +81,45 @@ export function normalizeSearch(raw: unknown, fallbackQuery = ''): UnitSearch {
   };
 }
 
-function toSources(v: unknown): number[] {
+/** "W1" / "D3"; bare numbers (old history, old search results) become `${bare}${n}`. */
+export function toRefId(v: unknown, bare: 'W' | 'D' = 'W'): string | null {
+  const s = String(v ?? '').trim().replace(/^\[|\]$/g, '').toUpperCase();
+  if (/^[WD]\d+$/.test(s)) return s;
+  if (/^\d+$/.test(s) && Number(s) > 0) return `${bare}${Number(s)}`;
+  return null;
+}
+
+const refOrder = (id: string) => (id[0] === 'W' ? 0 : 100000) + Number(id.slice(1));
+
+function toSources(v: unknown): string[] {
   if (!Array.isArray(v)) return [];
-  return [...new Set(v.map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+  const ids = v.map((x) => toRefId(x)).filter((x): x is string => !!x);
+  return [...new Set(ids)].sort((a, b) => refOrder(a) - refOrder(b));
+}
+
+function toLoc(v: unknown): DocLoc {
+  const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : {};
+  const loc: DocLoc = {};
+  for (const k of ['page', 'row_start', 'row_end', 'table'] as const) if (Number.isFinite(Number(o[k])) && o[k] !== undefined && o[k] !== null) loc[k] = Number(o[k]);
+  for (const k of ['sheet', 'range', 'heading'] as const) if (typeof o[k] === 'string' && o[k]) loc[k] = o[k] as string;
+  return loc;
+}
+
+/** Normalizes a document reference (from /magi-document-context, mocks or history). */
+export function normalizeDocRef(raw: unknown): DocRef | null {
+  const o = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  const id = o && toRefId(o.id, 'D');
+  if (!o || !id || id[0] !== 'D') return null;
+  return {
+    id,
+    docId: String(o.docId ?? o.doc_id ?? ''),
+    filename: String(o.filename ?? 'document'),
+    type: String(o.type ?? ''),
+    kind: String(o.kind ?? 'text'),
+    loc: toLoc(o.loc),
+    label: String(o.label ?? ''),
+    ...(typeof o.excerpt === 'string' ? { excerpt: o.excerpt } : {}),
+  };
 }
 
 /** Normalizes one unit object; a missing unit becomes an abstention. */
@@ -79,8 +138,13 @@ export function normalizeUnit(def: UnitDef, raw: unknown): UnitResult {
     thinking: typeof u.thinking === 'string' && u.thinking.trim() ? u.thinking.trim() : null,
     ...(typeof u.durationMs === 'number' ? { durationMs: u.durationMs } : {}),
     usedContext: u.used_context === true || u.usedContext === true,
+    usedDocContext: u.used_doc_context === true || u.usedDocContext === true,
     sources: toSources(u.sources),
+    droppedRefs: toSources(u.dropped_refs ?? u.droppedRefs),
     ...(u.search && typeof u.search === 'object' ? { search: normalizeSearch(u.search) } : {}),
+    ...(Array.isArray(u.docRefs)
+      ? { docRefs: u.docRefs.map(normalizeDocRef).filter((r): r is DocRef => !!r) }
+      : {}),
   };
 }
 
@@ -99,7 +163,9 @@ export function normalizeResult(raw: unknown, fallbackProposal: string, fallback
   const approve = units.filter((u) => u.vote === '承認').length;
   const reject = units.filter((u) => u.vote === '否決').length;
   const computed: Decision = approve >= RULE_NEED[rule] ? '可決' : '否決';
-  const decision: Decision = obj.decision === '可決' || obj.decision === '否決' ? obj.decision : computed;
+  const decision: Decision =
+    obj.decision === '可決' || obj.decision === '否決' || obj.decision === '保留' ? obj.decision : computed;
+  const docRefs: DocRefStatus[] = ['ok', 'none', 'failed', 'held'];
 
   return {
     proposal: String(obj.proposal ?? fallbackProposal),
@@ -112,6 +178,8 @@ export function normalizeResult(raw: unknown, fallbackProposal: string, fallback
     display: String(obj.display ?? ''),
     decided_at: typeof obj.decided_at === 'string' ? obj.decided_at : new Date().toISOString(),
     external: obj.external === 'ok' || obj.external === 'failed' ? (obj.external as ExternalRef) : 'off',
+    docRef: docRefs.includes(obj.docRef as DocRefStatus) ? (obj.docRef as DocRefStatus) : 'off',
+    ...(typeof obj.holdReason === 'string' ? { holdReason: obj.holdReason } : {}),
   };
 }
 
@@ -173,14 +241,77 @@ export async function searchUnits(
   return out;
 }
 
-/** Sequential mode: one unit per call. context = that unit's search text (omitted when empty). */
+/**
+ * Document reference: one file per call (base64), parsed locally by magi-docparser.
+ * Never throws for a bad file: the parser answers status "failed" with a message.
+ */
+export async function parseDocument(filename: string, contentBase64: string, signal: AbortSignal): Promise<ParsedDoc> {
+  const json = await postJson(DOC_ENDPOINT, { filename, content_base64: contentBase64 }, signal);
+  const o = (Array.isArray(json) ? json[0] : json) as Record<string, unknown> | null;
+  if (!o || typeof o !== 'object') throw new MagiError('parse', 'response is not an object');
+  // n8n answers {error: ...} when magi-docparser is unreachable
+  if (o.error && !o.status) throw new MagiError('network', typeof o.error === 'string' ? o.error : 'magi-docparser unreachable');
+  const status = o.status === 'ready' || o.status === 'empty' ? o.status : 'failed';
+  return {
+    doc_id: String(o.doc_id ?? ''),
+    filename: String(o.filename ?? filename),
+    type: String(o.type ?? ''),
+    size: Number(o.size) || 0,
+    status,
+    error: o.error ? String(o.error) : null,
+    warnings: Array.isArray(o.warnings) ? o.warnings.map(String) : [],
+    stats: o.stats && typeof o.stats === 'object' ? (o.stats as Record<string, number>) : {},
+    chunks: Array.isArray(o.chunks)
+      ? o.chunks
+          .filter((c): c is Record<string, unknown> => !!c && typeof c === 'object')
+          .map((c, i) => ({
+            n: Number(c.n) || i + 1,
+            kind: String(c.kind ?? 'text'),
+            heading: typeof c.heading === 'string' ? c.heading : null,
+            text: String(c.text ?? ''),
+            loc: toLoc(c.loc),
+          }))
+      : [],
+  };
+}
+
+/** Document reference: per-unit selection for this proposal (only ready documents are sent). */
+export async function selectDocuments(
+  proposal: string,
+  units: string[],
+  documents: ParsedDoc[],
+  signal: AbortSignal,
+): Promise<Record<string, UnitDocContext>> {
+  const docs = documents.map(({ doc_id, filename, type, status, chunks }) => ({ doc_id, filename, type, status, chunks }));
+  const json = await postJson(DOC_CONTEXT_ENDPOINT, { proposal, units, documents: docs }, signal);
+  const obj = (Array.isArray(json) ? json[0] : json) as Record<string, unknown> | null;
+  const map = obj && typeof obj === 'object' ? obj.units : null;
+  if (!map || typeof map !== 'object') {
+    throw new MagiError('parse', obj && obj.error ? 'magi-docparser unreachable' : 'document units missing');
+  }
+  const out: Record<string, UnitDocContext> = {};
+  for (const u of units) {
+    const raw = ((map as Record<string, unknown>)[u] ?? {}) as Record<string, unknown>;
+    const refs = (Array.isArray(raw.refs) ? raw.refs : []).map(normalizeDocRef).filter((r): r is DocRef => !!r);
+    out[u] = { context: String(raw.context ?? ''), refs, chars: Number(raw.chars) || 0, files: Number(raw.files) || 0 };
+  }
+  return out;
+}
+
+/**
+ * Sequential mode: one unit per call.
+ * context = that unit's web search text, docContext = its document passages (each omitted when empty).
+ */
 export async function deliberateUnit(
   proposal: string,
   def: UnitDef,
   signal: AbortSignal,
   context?: string,
+  docContext?: string,
 ): Promise<UnitResult> {
-  const payload = context ? { proposal, unit: def.unit, context } : { proposal, unit: def.unit };
+  const payload: Record<string, string> = { proposal, unit: def.unit };
+  if (context) payload.context = context;
+  if (docContext) payload.doc_context = docContext;
   const json = await postJson(UNIT_ENDPOINT, payload, signal);
   const obj = Array.isArray(json) ? json[0] : json;
   if (!obj || typeof obj !== 'object') throw new MagiError('parse', 'response is not an object');
@@ -193,6 +324,25 @@ export function assembleResult(
   rule: Rule,
   units: UnitResult[],
   external: ExternalRef = 'off',
+  docRef: DocRefStatus = 'off',
 ): MagiResult {
-  return normalizeResult({ proposal, rule, units, external, decided_at: new Date().toISOString() }, proposal, rule);
+  return normalizeResult({ proposal, rule, units, external, docRef, decided_at: new Date().toISOString() }, proposal, rule);
+}
+
+/** REQUIRED document reference not satisfied: no unit is asked, the run is put on hold. */
+export function holdResult(proposal: string, rule: Rule, reason: string, external: ExternalRef): MagiResult {
+  const units = UNIT_DEFS.map((def) => ({
+    unit: def.unit,
+    persona: def.persona,
+    model: null,
+    vote: '棄権',
+    confidence: 0,
+    reason: `審議保留：${reason}`,
+    thinking: null,
+  }));
+  return normalizeResult(
+    { proposal, rule, units, external, docRef: 'held', decision: '保留', holdReason: reason, decided_at: new Date().toISOString() },
+    proposal,
+    rule,
+  );
 }

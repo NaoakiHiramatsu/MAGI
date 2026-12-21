@@ -20,6 +20,16 @@ export const UNIT_ENDPOINT = '/api/magi-unit';
 export const SEARCH_ENDPOINT = '/api/magi-search';
 /** localStorage key for the last 外部参照 ON/OFF choice. */
 export const SEARCH_PREF_KEY = 'magi.search.v1';
+export const DOC_ENDPOINT = '/api/magi-document';
+export const DOC_CONTEXT_ENDPOINT = '/api/magi-document-context';
+/** localStorage key for the last DOC REF mode (off / on / required). */
+export const DOC_PREF_KEY = 'magi.docref.v1';
+/** Attachment limits (magi.config.json documents). magi-docparser enforces its own limits as well. */
+export const DOC_LIMITS = {
+  maxFiles: Number(magiConfig.documents?.maxFiles) || 5,
+  maxFileBytes: (Number(magiConfig.documents?.maxFileMB) || 10) * 1024 * 1024,
+};
+export const DOC_TYPES = ['pdf', 'xlsx', 'csv', 'docx', 'txt', 'md'] as const;
 
 /** sequential = one webhook call per unit (progressive reveal); batch = single call. ?mode=batch overrides. */
 function resolveMode(): 'sequential' | 'batch' {

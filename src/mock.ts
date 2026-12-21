@@ -1,6 +1,6 @@
 import { MagiError, normalizeResult, normalizeUnit } from './api';
 import { buildQuery, UNIT_DEFS } from './config';
-import type { MagiResult, Rule, UnitResult, UnitSearch, Vote } from './types';
+import type { DocChunk, DocRef, MagiResult, ParsedDoc, Rule, UnitDocContext, UnitResult, UnitSearch, Vote } from './types';
 
 type Row = [vote: Vote, confidence: number, reason: string];
 
@@ -140,19 +140,94 @@ export function mockSearch(proposal: string, scenarioId: string, signal: AbortSi
         out[def.unit] = { query, results: [], context: '', error: 'SearXNGに接続できません: timeout of 15000ms exceeded' };
         return;
       }
-      const results = MOCK_HITS[i].map(([title, url, snippet], k) => ({ id: k + 1, title, url, snippet, engine: 'mock' }));
+      const results = MOCK_HITS[i].map(([title, url, snippet], k) => ({ id: `W${k + 1}`, title, url, snippet, engine: 'mock' }));
       out[def.unit] = { query, results, context: contextOf(results), error: null };
     });
     return out;
   });
 }
 
-/** Source numbers each unit "cites" in the mocks when it gets context. */
+/** Web source ids each unit "cites" in the mocks when it gets context. */
 const MOCK_CITES = [
-  [1, 2],
-  [1, 3],
-  [1, 2],
+  ['W1', 'W2'],
+  ['W1', 'W3'],
+  ['W1', 'W2'],
 ];
+
+// ------------------------------------------------------------------ document reference mocks
+/** Mock of /magi-document: names containing "broken" fail, "scan" has no text. */
+export function mockParse(filename: string, size: number, signal: AbortSignal): Promise<ParsedDoc> {
+  const ext = (filename.match(/\.([a-z0-9]+)$/i)?.[1] ?? '').toLowerCase();
+  return delay(900 + Math.min(1500, size / 2000), signal).then((): ParsedDoc => {
+    const base = { doc_id: `d-mock-${filename.length}-${size}`, filename, type: ext, size, warnings: [] as string[], stats: {} as Record<string, number> };
+    if (/broken/i.test(filename)) {
+      return { ...base, status: 'failed' as const, error: 'ファイルが壊れているか、形式が拡張子と一致しません', chunks: [] };
+    }
+    if (/scan/i.test(filename)) {
+      return { ...base, status: 'empty' as const, error: 'テキストを抽出できませんでした（スキャン画像の PDF などは対象外です）', chunks: [], stats: { pages: 3, chunks: 0, chars: 0 } };
+    }
+    const chunks = MOCK_CHUNKS[ext] ?? MOCK_CHUNKS.txt;
+    const chars = chunks.reduce((n, c) => n + c.text.length, 0);
+    const warnings = ext === 'xlsx' ? ['計算結果が保存されていない数式セルが 1 個あります（値は推測していません）'] : [];
+    return { ...base, status: 'ready' as const, error: null, warnings, chunks, stats: { chunks: chunks.length, chars } };
+  });
+}
+
+const MOCK_CHUNKS: Record<string, DocChunk[]> = {
+  pdf: [
+    { n: 1, kind: 'text', heading: null, text: '御見積書　システム導入一式　合計 3,850,000 円（税込）。保守費は年額 420,000 円。', loc: { page: 1 } },
+    { n: 2, kind: 'text', heading: null, text: '納期は契約締結後 4 か月。障害時は翌営業日までに一次回答する。', loc: { page: 2 } },
+  ],
+  xlsx: [
+    { n: 1, kind: 'table', heading: 'シート「収支計画」', text: '項目 | 金額\n人件費 | 1,200,000\nサーバー費 | 300,000\n保守費 | 150,000', loc: { sheet: '収支計画', range: 'A2:B4', row_start: 2, row_end: 4 } },
+    { n: 2, kind: 'summary', heading: 'シート「収支計画」', text: 'シート「収支計画」 の数値列の集計（コードで計算）\n金額: 件数 3、合計 1,650,000、平均 550,000、最小 150,000、最大 1,200,000', loc: { sheet: '収支計画', range: 'A2:B4', row_start: 2, row_end: 4 } },
+  ],
+  csv: [
+    { n: 1, kind: 'table', heading: 'CSV', text: '部署 | 回答数 | 満足度\n営業 | 40 | 3.2\n開発 | 65 | 4.1', loc: { row_start: 2, row_end: 3 } },
+    { n: 2, kind: 'summary', heading: 'CSV', text: 'CSV の数値列の集計（コードで計算）\n回答数: 件数 2、合計 105、平均 52.5', loc: { row_start: 2, row_end: 3 } },
+  ],
+  docx: [
+    { n: 1, kind: 'text', heading: '2. 非機能要件', text: '2. 非機能要件\n障害時は 4 時間以内に復旧すること。個人情報の漏えいリスクに対策する。', loc: { heading: '2. 非機能要件' } },
+    { n: 2, kind: 'table', heading: '表1（2. 非機能要件）', text: '項目 | 目標\n可用性 | 99.9%\n復旧時間 | 4時間', loc: { heading: '2. 非機能要件', table: 1, row_start: 2, row_end: 3 } },
+  ],
+  md: [
+    { n: 1, kind: 'text', heading: '利用者アンケート', text: '利用者アンケート\n回答者 120 名のうち 78% が電子化に賛成。高齢の社員からは操作への不安の声も。', loc: { heading: '利用者アンケート' } },
+  ],
+  txt: [{ n: 1, kind: 'text', heading: null, text: '議事メモ：現場からは、紙の申請は承認まで平均 5 日かかり負担が大きいという意見が多かった。', loc: {} }],
+};
+
+function docLabel(c: DocChunk): string {
+  const l = c.loc;
+  if (l.page) return `p.${l.page}`;
+  if (l.sheet) return `${l.sheet}!${l.range ?? ''}`;
+  if (l.row_start) return `${l.row_start}〜${l.row_end}行`;
+  return l.heading ?? '';
+}
+
+/** Mock of /magi-document-context: run-wide D ids, each unit gets a different slice. */
+export function mockSelect(documents: ParsedDoc[], signal: AbortSignal): Promise<Record<string, UnitDocContext>> {
+  return delay(700, signal).then(() => {
+    const flat: (DocRef & { text: string })[] = [];
+    for (const d of documents) {
+      if (d.status !== 'ready') continue;
+      for (const c of d.chunks) {
+        flat.push({ id: `D${flat.length + 1}`, docId: d.doc_id, filename: d.filename, type: d.type, kind: c.kind, loc: c.loc, label: docLabel(c), excerpt: c.text, text: c.text });
+      }
+    }
+    const out: Record<string, UnitDocContext> = {};
+    UNIT_DEFS.forEach((def, i) => {
+      const picked = flat.filter((_, k) => (k + i) % 3 !== 2).slice(0, 4); // every unit misses a different third
+      const refs = picked.map(({ text: _text, ...r }) => r);
+      out[def.unit] = {
+        context: picked.map((r) => `[${r.id}] ${r.filename}${r.label ? ` / ${r.label}` : ''}\n${r.text}`).join('\n\n'),
+        refs,
+        chars: picked.reduce((n, r) => n + r.text.length, 0),
+        files: new Set(refs.map((r) => r.docId)).size,
+      };
+    });
+    return out;
+  });
+}
 
 export function mockDeliberate(
   proposal: string,
@@ -171,21 +246,26 @@ export function mockDeliberate(
 
 /** Sequential mode mock: one unit per call (relative share of the scenario delay). */
 const UNIT_WEIGHT = [0.35, 0.3, 0.35];
-export function mockUnit(unitIndex: number, scenarioId: string, signal: AbortSignal, context?: string): Promise<UnitResult> {
+export function mockUnit(
+  unitIndex: number,
+  scenarioId: string,
+  signal: AbortSignal,
+  context?: string,
+  docContext?: string,
+): Promise<UnitResult> {
   const sc = findScenario(scenarioId);
   return delay(sc.delayMs * UNIT_WEIGHT[unitIndex], signal).then(() => {
     if (sc.error) throw sc.error();
     const raw = rawUnit(sc, unitIndex);
-    if (context && raw.vote !== '棄権') {
-      const cites = MOCK_CITES[unitIndex];
-      return normalizeUnit(UNIT_DEFS[unitIndex], {
-        ...raw,
-        reason: `${raw.reason}（参考：${cites.map((n) => `[${n}]`).join('')}）`,
-        used_context: true,
-        sources: cites,
-      });
-    }
-    return normalizeUnit(UNIT_DEFS[unitIndex], { ...raw, used_context: !!context, sources: [] });
+    const docIds = [...(docContext ?? '').matchAll(/^\[(D\d+)\]/gm)].map((m) => m[1]).slice(0, 2);
+    const cites = raw.vote !== '棄権' ? [...(context ? MOCK_CITES[unitIndex] : []), ...docIds] : [];
+    return normalizeUnit(UNIT_DEFS[unitIndex], {
+      ...raw,
+      reason: cites.length ? `${raw.reason}（参考：${cites.map((n) => `[${n}]`).join('')}）` : raw.reason,
+      used_context: !!context,
+      used_doc_context: !!docContext,
+      sources: cites,
+    });
   });
 }
 

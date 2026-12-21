@@ -1,4 +1,5 @@
-// Writes magi.config.json (models, temperatures, persona prompts, search terms, URLs)
+// Writes magi.config.json (models, temperatures, persona prompts, search terms, context budget,
+// document selection options, URLs)
 // into MAGI_workflow.json, so that file is the only place you edit.
 //   npm run apply-config            rewrite MAGI_workflow.json
 //   npm run apply-config -- --check exit 1 if MAGI_workflow.json is out of date
@@ -32,7 +33,20 @@ for (const id of UNIT_IDS) {
   }
   if (typeof u.temperature !== 'number' || u.temperature < 0 || u.temperature > 2) fail(`units.${id}.temperature must be 0-2`);
   if (u.think !== undefined && typeof u.think !== 'boolean') fail(`units.${id}.think must be true/false (or omitted)`);
+  if (!Array.isArray(u.docTerms) || u.docTerms.some((t) => typeof t !== 'string')) fail(`units.${id}.docTerms must be an array of strings`);
 }
+const ctx = cfg.context || {};
+const positive = (v) => typeof v === 'number' && v > 0;
+for (const k of ['numCtx', 'outputReserveTokens', 'tokensPerChar', 'webMaxChars', 'docMaxChars']) {
+  if (!positive(ctx[k])) fail(`context.${k} must be a positive number`);
+}
+if (ctx.outputReserveTokens >= ctx.numCtx) fail('context.outputReserveTokens must be smaller than context.numCtx');
+const docs = cfg.documents || {};
+if (!/^https?:\/\//.test(docs.parserUrl || '')) fail('documents.parserUrl must be an http(s) URL');
+for (const k of ['maxFiles', 'maxFileMB', 'maxRefsPerUnit', 'maxCharsPerRef']) {
+  if (!positive(docs[k])) fail(`documents.${k} must be a positive number`);
+}
+if (!Array.isArray(docs.numericUnits)) fail('documents.numericUnits must be an array of unit ids');
 
 // ---- rewrite the constants at the top of the code nodes ----
 function node(name) {
@@ -61,7 +75,32 @@ let code = prep.parameters.jsCode;
 code = replaceOnce(code, /^const OLLAMA_URL = .*;$/m, `const OLLAMA_URL = ${JSON.stringify(cfg.ollamaUrl)};`, 'OLLAMA_URL');
 code = replaceOnce(code, /^const KEEP_ALIVE = .*;$/m, `const KEEP_ALIVE = ${JSON.stringify(cfg.keepAlive)};`, 'KEEP_ALIVE');
 code = replaceOnce(code, /^const UNITS = \{[\s\S]*?\n\};$/m, `const UNITS = ${JSON.stringify(units, null, 2)};`, 'UNITS');
+const context = {
+  numCtx: ctx.numCtx,
+  outputReserveTokens: ctx.outputReserveTokens,
+  tokensPerChar: ctx.tokensPerChar,
+  webMaxChars: ctx.webMaxChars,
+  docMaxChars: ctx.docMaxChars,
+};
+code = replaceOnce(code, /^const CONTEXT = .*;$/m, `const CONTEXT = ${JSON.stringify(context)};`, 'CONTEXT');
 prep.parameters.jsCode = code;
+
+// 添付資料: parser URL and selection options (persona terms, budget)
+const parserUrl = docs.parserUrl.replace(/\/+$/, '');
+const docPrep = node('資料解析整形');
+docPrep.parameters.jsCode = replaceOnce(docPrep.parameters.jsCode, /^const PARSER_URL = .*;$/m, `const PARSER_URL = ${JSON.stringify(parserUrl)};`, 'PARSER_URL');
+const selectOptions = {
+  max_chars: ctx.docMaxChars,
+  max_refs: docs.maxRefsPerUnit,
+  max_chars_per_ref: docs.maxCharsPerRef,
+  numeric_units: docs.numericUnits,
+  persona_terms: Object.fromEntries(UNIT_IDS.map((id) => [id, cfg.units[id].docTerms])),
+};
+const selPrep = node('資料選別整形');
+let scode = selPrep.parameters.jsCode;
+scode = replaceOnce(scode, /^const PARSER_URL = .*;$/m, `const PARSER_URL = ${JSON.stringify(parserUrl)};`, 'PARSER_URL');
+scode = replaceOnce(scode, /^const SELECT_OPTIONS = .*;$/m, `const SELECT_OPTIONS = ${JSON.stringify(selectOptions)};`, 'SELECT_OPTIONS');
+selPrep.parameters.jsCode = scode;
 
 const pad = Math.max(...UNIT_IDS.map((id) => id.length)) + 3;
 const terms = UNIT_IDS.map((id) => `  ${`'${id}':`.padEnd(pad)} ${JSON.stringify(cfg.units[id].searchTerms).replace(/^"|"$/g, "'")}, // ${cfg.units[id].persona}`).join('\n');

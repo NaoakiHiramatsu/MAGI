@@ -1,15 +1,23 @@
 import { USE_MOCK } from '../config';
 import { MOCK_SCENARIOS } from '../mock';
-import type { Rule } from '../types';
+import type { AttachedDoc, DocMode, Rule } from '../types';
+import { DocumentDrop } from './DocumentDrop';
 
 interface Props {
   proposal: string;
   rule: Rule;
   scenario: string;
   searchOn: boolean;
-  /** false in batch mode (/magi has no external reference) */
-  searchAvailable: boolean;
+  /** false in batch mode (/magi has no web / document reference) */
+  refAvailable: boolean;
   onSearch: (on: boolean) => void;
+  docMode: DocMode;
+  onDocMode: (m: DocMode) => void;
+  docs: AttachedDoc[];
+  docsBusy: boolean;
+  docNotice: string | null;
+  onAddFiles: (files: File[]) => void;
+  onRemoveDoc: (key: string) => void;
   busy: boolean;
   onProposal: (v: string) => void;
   onRule: (r: Rule) => void;
@@ -18,8 +26,17 @@ interface Props {
   onAbort: () => void;
 }
 
+const DOC_OPTIONS: [DocMode, string, string][] = [
+  ['off', '不使用', 'OFF'],
+  ['on', '参照', 'ON'],
+  ['required', '必須', 'REQUIRED'],
+];
+
 export function ProposalForm(p: Props) {
-  const canSubmit = p.proposal.trim().length > 0 && !p.busy;
+  const docOn = p.refAvailable && p.docMode !== 'off';
+  // wait for attachments still being analyzed, otherwise they would silently be left out
+  const waitingDocs = docOn && p.docsBusy;
+  const canSubmit = p.proposal.trim().length > 0 && !p.busy && !waitingDocs;
   return (
     <form
       className="form"
@@ -52,9 +69,24 @@ export function ProposalForm(p: Props) {
         maxLength={2000}
       />
 
-      {p.searchOn && p.searchAvailable && (
+      <DocumentDrop
+        docs={p.docs}
+        disabled={p.busy}
+        notice={p.docNotice}
+        inactive={!docOn}
+        onAdd={p.onAddFiles}
+        onRemove={p.onRemoveDoc}
+      />
+
+      {p.searchOn && p.refAvailable && (
         <p className="form-note tag" role="note">
           外部参照 ON：議題文はそのまま検索エンジン（SearXNG 経由）に送られます。社外秘の内容を含む議題では OFF にしてください。
+          添付資料の内容は検索エンジンには送られません。
+        </p>
+      )}
+      {p.docMode === 'required' && p.refAvailable && (
+        <p className="form-note tag" role="note">
+          添付資料 REQUIRED：使える資料がない場合は審議を行わず「保留」とします。
         </p>
       )}
 
@@ -75,26 +107,40 @@ export function ProposalForm(p: Props) {
           ))}
         </fieldset>
 
-        <fieldset className="seg seg--ref" disabled={p.busy || !p.searchAvailable}>
-          <legend className="tag">外部参照 · WEB REF{!p.searchAvailable && ' · SEQ ONLY'}</legend>
+        <fieldset className="seg seg--ref" disabled={p.busy || !p.refAvailable}>
+          <legend className="tag">外部参照 · WEB REF{!p.refAvailable && ' · SEQ ONLY'}</legend>
           {(
             [
               [false, 'OFF'],
               [true, 'ON'],
             ] as const
           ).map(([v, label]) => {
-            const on = p.searchAvailable && p.searchOn === v;
+            const on = p.refAvailable && p.searchOn === v;
             return (
               <label key={label} className={`seg-opt${on ? ' is-on' : ''}`}>
                 <input
                   type="radio"
                   name="search"
                   value={label}
-                  checked={p.searchAvailable ? p.searchOn === v : !v}
+                  checked={p.refAvailable ? p.searchOn === v : !v}
                   onChange={() => p.onSearch(v)}
                 />
                 <span className="jp">{label === 'ON' ? '参照' : '不使用'}</span>
                 <span className="tag">{label}</span>
+              </label>
+            );
+          })}
+        </fieldset>
+
+        <fieldset className="seg seg--doc" disabled={p.busy || !p.refAvailable}>
+          <legend className="tag">添付資料 · DOC REF{!p.refAvailable && ' · SEQ ONLY'}</legend>
+          {DOC_OPTIONS.map(([v, label, tag]) => {
+            const on = p.refAvailable ? p.docMode === v : v === 'off';
+            return (
+              <label key={v} className={`seg-opt${on ? ' is-on' : ''}`}>
+                <input type="radio" name="docref" value={v} checked={on} onChange={() => p.onDocMode(v)} />
+                <span className="jp">{label}</span>
+                <span className="tag">{tag}</span>
               </label>
             );
           })}
@@ -121,8 +167,8 @@ export function ProposalForm(p: Props) {
             </button>
           ) : (
             <button key="go" type="submit" className="btn btn--go" disabled={!canSubmit}>
-              <span className="jp">審議開始</span>
-              <span className="tag">EXECUTE · CTRL+ENTER</span>
+              <span className="jp">{waitingDocs ? '資料解析中' : '審議開始'}</span>
+              <span className="tag">{waitingDocs ? 'ANALYZING DOCUMENTS' : 'EXECUTE · CTRL+ENTER'}</span>
             </button>
           )}
         </div>

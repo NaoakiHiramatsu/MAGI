@@ -1,0 +1,30 @@
+# magi-docparser for MAGI document reference (/webhook/magi-document, /webhook/magi-document-context).
+# Runs on an INTERNAL network: no published ports and no route to the internet, so attached
+# documents can never leave this machine. Only n8n is connected to the same network.
+#
+#   npm run setup:docparser     (creates the network, connects n8n, builds and starts this service)
+services:
+  magi-docparser:
+    build: ./docparser
+    image: magi-docparser:local
+    container_name: magi-docparser
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 768m
+    environment:
+      MAGI_DOC_MAX_FILE_BYTES: "10485760"
+      MAGI_DOC_MAX_PDF_PAGES: "300"
+      MAGI_DOC_MAX_CELLS: "200000"
+      MAGI_DOC_MAX_TEXT_CHARS: "1000000"
+    networks:
+      - magi_doc_net
+
+networks:
+  magi_doc_net:
+    external: true

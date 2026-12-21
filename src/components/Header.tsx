@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { API_MODE, USE_MOCK } from '../config';
-import type { Phase } from '../types';
+import type { DocMode, Phase } from '../types';
 
 const PHASE_CODE: Record<Phase, string> = {
   idle: 'STBY',
   searching: 'SRCH',
+  docref: 'DREF',
   deliberating: 'PROC',
   revealing: 'TALY',
   done: 'RSLV',
@@ -25,7 +26,7 @@ function Clock() {
   );
 }
 
-export function Header({ phase, searchOn }: { phase: Phase; searchOn: boolean }) {
+export function Header({ phase, searchOn, docMode }: { phase: Phase; searchOn: boolean; docMode: DocMode }) {
   return (
     <header className="top">
       <div className="top-brand">
@@ -48,8 +49,12 @@ export function Header({ phase, searchOn }: { phase: Phase; searchOn: boolean })
           <dd>{API_MODE === 'sequential' ? 'SEQ' : 'BATCH'}</dd>
         </div>
         <div>
-          <dt>REF</dt>
+          <dt>WEB</dt>
           <dd className={searchOn ? 'is-live' : undefined}>{searchOn ? 'ON' : 'OFF'}</dd>
+        </div>
+        <div>
+          <dt>DOC</dt>
+          <dd className={docMode !== 'off' ? 'is-live' : undefined}>{docMode === 'required' ? 'REQ' : docMode.toUpperCase()}</dd>
         </div>
         <div>
           <dt>STATE</dt>
