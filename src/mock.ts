@@ -85,10 +85,10 @@ export const MOCK_SCENARIOS: MockScenario[] = [
 ];
 
 const UNITS = ['MELCHIOR-1', 'BALTHASAR-2', 'CASPER-3'];
-const PERSONAS = ['科学者', '母', '女'];
-const MODELS = ['phi4-mini:latest', 'gemma3:1b', 'qwen3:1.7b'];
+const PERSONAS = UNIT_DEFS.map((d) => d.persona);
+const MODELS = UNIT_DEFS.map((d) => d.model);
 
-/** Sample thinking traces. MELCHIOR (phi4-mini) and BALTHASAR (gemma3) have none, like the real models. */
+/** Sample thinking traces. Only CASPER has one (many small models, e.g. llama3.2, return none). */
 const THINKING: (string | null)[] = [
   null,
   null,

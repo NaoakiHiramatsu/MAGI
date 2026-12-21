@@ -22,7 +22,7 @@ n8n がなくても画面を確認できます。モックモードで開くに�
 | モード | 使う Webhook | 挙動 |
 | --- | --- | --- |
 | **sequential**（既定） | `/webhook/magi-unit` を3回 | MELCHIOR → BALTHASAR → CASPER の順に1ユニットずつ問い合わせ、答えが返ったユニットからすぐ点灯します。決議は3つそろった時点で UI 側が計算します（n8n の集計ノードと同じルール） |
-| **batch** | `/webhook/magi` を1回 | 3ユニット分の結果をまとめて受け取り、0.4 秒間隔で順に点灯します |
+| **batch** | `/webhook/magi` を1回 | n8n が `/webhook/magi-unit` を3回順に呼び、まとめた結果を返します。UI は受け取ってから 0.4 秒間隔で順に点灯します |
 
 どちらも n8n 内では1ユニットずつ順番に推論するので、全体の所要時間はほぼ同じです。違いは待ち時間の体感で、sequential では最初の結果が数十秒で出ます。
 
@@ -66,7 +66,7 @@ npm run setup:searxng
 4. `docker compose -f docker-compose.searxng.yml up -d` で SearXNG を起動する（初回はイメージを取得します）
 5. n8n のコンテナ内から `http://searxng:8080/search?q=test&format=json` を呼び、JSON が返ることを確認する
 
-最後に `OK: SearXNG answered JSON` と表示されれば完了です。続けて、n8n に `MAGI_search_workflow.json` をインポートして公開してください。
+最後に `OK: SearXNG answered JSON` と表示されれば完了です。まだであれば、n8n に `MAGI_workflow.json` をインポートして公開してください。
 
 手動で行う場合は、上の1〜5に対応する `docker` コマンドを実行します。`.env` に `SEARXNG_SECRET` がないと、compose は起動前にエラーで止まります。
 
@@ -108,16 +108,21 @@ UI が検索中に表示する検索語は、n8n と同じルールでブラウ�
 
 ## n8n 側の準備
 
-| ファイル | ワークフロー名 | Webhook | 使うモード |
-| --- | --- | --- | --- |
-| `MAGI_unit_workflow.json` | MAGI 単体審議 (Ollama) | `POST /webhook/magi-unit` | sequential（既定） |
-| `MAGI_decision_system.json` | MAGI 決裁システム (Ollama) | `POST /webhook/magi` | batch |
-| `MAGI_search_workflow.json` | MAGI 外部参照 (SearXNG) | `POST /webhook/magi-search` | 外部参照 ON のとき |
+n8n のワークフローは [MAGI_workflow.json](MAGI_workflow.json) の1つだけです。3つの Webhook がこの中にまとまっています。
 
-1. 使うモードのワークフローを n8n にインポートします（両方入れても問題ありません）
+| Webhook | ノード | 使う場面 |
+| --- | --- | --- |
+| `POST /webhook/magi-unit` | 単体議題受付 → 単体整形 → Ollama 推論 → 単体集計 → 単体回答 | sequential モード（既定）。1回の呼び出しで1ユニット分を審議 |
+| `POST /webhook/magi-search` | 検索議題受付 → 検索語生成 → SearXNG検索 → 結果整形 → 検索回答 | 外部参照 ON のとき |
+| `POST /webhook/magi` | 議題受付 → 議題整形 → MELCHIOR-1 → BALTHASAR-2 → CASPER-3 → 決議集計 → 決議回答 | batch モード。`/webhook/magi-unit` を3回順に呼ぶオーケストレータ |
+
+1. `MAGI_workflow.json` を n8n にインポートします
 2. ワークフローを公開します（n8n 2.x は右上の **Publish**、1.x は **Active** トグル）
+   - 以前の分割版（`MAGI 単体審議` / `MAGI 外部参照` / `MAGI 決裁システム (Ollama)`）が残っていれば、非公開にするか削除してください。Webhook のパスが重なります
    - テスト URL を使う場合は、`.env` のパスを `/webhook-test/...` にして、エディタで「Execute workflow」（Listen）を押してから審議を開始します。sequential モードは1回の審議で3回呼ぶので、テスト URL には向きません
-3. Ollama を起動し、使う3つのモデルを pull しておきます
+3. Ollama を起動し、`magi.config.json` に書いたモデルを pull しておきます
+
+`/webhook/magi` は `{ "proposal", "rule", "contexts": { "MELCHIOR-1": "...", ... } }` を受け取れます（`contexts` は省略可。全ユニット共通の `context` も可）。内部から `http://localhost:5678/webhook/magi-unit` を呼ぶので、n8n のポートを変えた場合は「議題整形」ノードの `unit_webhook_url` も変えてください。
 
 ### 単体審議 Webhook の仕様
 
@@ -138,7 +143,7 @@ UI が検索中に表示する検索語は、n8n と同じルールでブラウ�
 レスポンス：
 
 ```json
-{ "unit": "MELCHIOR-1", "persona": "科学者", "model": "phi4-mini:latest",
+{ "unit": "MELCHIOR-1", "persona": "科学者", "model": "llama3.2:3b",
   "vote": "承認" | "否決" | "棄権", "confidence": 80, "reason": "...", "thinking": "..." | null,
   "used_context": true, "sources": [1, 3],
   "proposal": "...", "decided_at": "ISO8601" }
@@ -161,19 +166,46 @@ UI が検索中に表示する検索語は、n8n と同じルールでブラウ�
     "BALTHASAR-2": { "...": "..." }, "CASPER-3": { "...": "..." } } }
 ```
 
-`error` が null 以外ならそのユニットの検索は失敗しています（SearXNG に接続できない、タイムアウト15秒、JSON 出力が無効で 403 など）。件数、文字数、追加語、SearXNG の URL は、各 Code ノードの先頭にある定数で変更できます。
+`error` が null 以外ならそのユニットの検索は失敗しています（SearXNG に接続できない、タイムアウト15秒、JSON 出力が無効で 403 など）。件数と文字数は、「結果整形」ノードの先頭にある定数で変更できます。追加語と SearXNG の URL は `magi.config.json` で変更します。
 
-### モデル・プロンプトの変更
+### モデル・プロンプトの変更（magi.config.json）
 
-`MAGI_unit_workflow.json` は `MAGI_decision_system.json` から生成しています（人格プロンプト、モデル、Ollama の URL を共通にするため）。batch 側を編集したら、次のコマンドで作り直してください。
+モデルの付け替えは [magi.config.json](magi.config.json) だけを編集します。
 
-```bash
-node n8n/build-unit-workflow.mjs
+```json
+{
+  "ollamaUrl": "http://host.docker.internal:11434",
+  "keepAlive": 0,
+  "searxngUrl": "http://searxng:8080",
+  "units": {
+    "MELCHIOR-1": { "model": "llama3.2:3b", "temperature": 0.3, "persona": "科学者",
+                    "searchTerms": "データ 統計 費用", "system": "人格プロンプト…" },
+    "BALTHASAR-2": { "...": "..." },
+    "CASPER-3": { "...": "..." }
+  }
+}
 ```
 
-外部参照のワークフローは `node n8n/build-search-workflow.mjs` で作り直せます（SearXNG の URL は環境変数 `SEARXNG_URL` で変更できます）。
+| 項目 | 内容 |
+| --- | --- |
+| `model` | Ollama のモデル名（例：`llama3.2:3b`、`qwen3:1.7b`）。事前に `ollama pull` しておく |
+| `temperature` | 0〜2。大きいほど答えがばらつく |
+| `think` | 省略可。`true` / `false` を書くとリクエストに `think` を付ける。思考に対応していないモデルに付けるとエラーになるので、通常は書かない |
+| `persona` / `system` | 人格名と人格プロンプト |
+| `searchTerms` | 外部参照で議題に足す追加語 |
+| `ollamaUrl` / `searxngUrl` | n8n から見た Ollama と SearXNG の URL |
+| `keepAlive` | 推論後にモデルをメモリに残す時間（下の「速度とメモリ」を参照） |
 
-n8n 上で直接編集する場合は、「単体整形」ノードの先頭にある `OLLAMA_URL`、`KEEP_ALIVE`、`UNITS`（人格・モデル・プロンプト）を書き換えます。
+編集したら、次のコマンドでワークフローに反映し、n8n に `MAGI_workflow.json` をインポートし直して公開します。
+
+```bash
+npm run apply-config            # MAGI_workflow.json の「単体整形」「検索語生成」ノードを書き換える
+npm run apply-config -- --check # 反映漏れがないか確認だけする
+```
+
+UI は `magi.config.json` を直接読むので、待機中のパネルに出るモデル名や、検索中に表示する検索語も自動で揃います（`npm run dev` 中なら保存するだけで反映されます）。
+
+n8n 上で直接ノードを編集した場合は、n8n からエクスポートした JSON で `MAGI_workflow.json` を置き換え、`magi.config.json` も同じ値に直してください。そうしないと、次に `apply-config` を実行したときに n8n 側の変更が上書きされます。
 
 ### Ollama の接続先
 
@@ -181,24 +213,17 @@ n8n を Docker で動かしている場合、コンテナ内の `localhost` は�
 
 ### 速度とメモリ（keep_alive）
 
-両方のワークフローとも、Ollama へのリクエストに `keep_alive: 0` を付けています。推論が終わったモデルはすぐメモリから外れ、メモリに載るモデルが常に1つになります。
+`magi.config.json` の `keepAlive` が、Ollama へのリクエストの `keep_alive` になります。
 
-メモリ 16GB・GPU なしの PC で、3つのモデルを最初から読み込む場合の実測値です。
-
-| 設定 | 合計時間 |
-| --- | --- |
-| Ollama の既定（5分間保持） | 約 250 秒（メモリ不足でディスクとのやり取りが発生し、gemma4 の読み込みだけで約 110 秒） |
-| `keep_alive: 0` | 約 135〜145 秒 |
-
-メモリに余裕がある環境では、`'10m'` などにして保持したほうが、続けて審議するときに速くなります。
+- `0`：推論が終わったらすぐモデルをメモリから外します。3ユニットが別々のモデルでメモリが足りないときに有効です。メモリ 16GB・GPU なしの PC で3つの異なるモデルを使った実測では、Ollama の既定（5分保持）が約250秒、`0` が約135〜145秒でした
+- `"5m"` など：その時間だけメモリに残します。**3ユニットが同じモデルの場合はこちらが速くなります**（`0` だと1回の審議で同じモデルを3回読み込み直すため）
 
 ### 思考ログ（thinking）について
 
 各ユニットの結果に `thinking`（文字列 または null）が含まれていれば、審議記録の中に「思考ログ」として表示します。これは Ollama の `message.thinking`、または `content` 内の `<think>…</think>` から取り出したものです。
 
-- batch 側の集計コードは [n8n/aggregate.js](n8n/aggregate.js) です
-- 思考に対応していないモデル（例：phi4-mini）に `think: true` を送るとエラーになります。そのため、リクエストに `think` は指定しません。対応モデル（gemma4 や qwen3 など）は、指定しなくても思考内容を返します
-- 思考を出力すると、そのぶん生成に時間がかかります（gemma4 で 30〜40 秒ほど）
+- 思考に対応していないモデル（例：llama3.2、phi4-mini）に `think: true` を送るとエラーになります。そのため、既定ではリクエストに `think` を付けません。対応モデル（qwen3 など）は、指定しなくても思考内容を返します
+- 思考を出力すると、そのぶん生成に時間がかかります
 
 ## 画面と挙動
 
@@ -221,27 +246,24 @@ n8n を Docker で動かしている場合、コンテナ内の `localhost` は�
 
 ## トラブルシューティング
 
-- **「回線未確立」になる**：使っているモードのワークフローがインポートされていないか、公開されていません。sequential モードには `MAGI_unit_workflow.json` が必要です
+- **「回線未確立」になる**：使っているモードのワークフローがインポートされていないか、公開されていません。`MAGI_workflow.json` をインポートして公開してください
 - **「通信途絶」になる**：n8n が起動しているか、`N8N_BASE_URL` が正しいか確認してください。dev server のコンソールに `[magi-proxy]` で始まるログが出ます
 - **全ユニットが棄権になり、理由が `ECONNREFUSED`**：n8n から Ollama に届いていません。上の「Ollama の接続先」を確認してください
 - **REF 欄が全ユニット `NO SIGNAL` になる**：SearXNG が起動していないか、n8n と同じネットワークにつながっていません。`npm run setup:searxng` を実行してください（最後に接続確認まで行います）。詳しい原因は審議記録の参考資料欄に表示されます
-- **「外部参照失敗」と出る**：`MAGI_search_workflow.json` がインポートされていないか、公開されていません
+- **「外部参照失敗」と出る**：`MAGI_workflow.json` がインポートされていないか、公開されていません
 - **補足**：n8n はブラウザ由来の `Origin` ヘッダーが付いた Webhook リクエストを 500 で拒否します。このため、プロキシで `Origin` と `Referer` を外してから転送しています（`vite.config.ts`）
 
 ## 構成
 
 ```
 vite.config.ts               /api/magi-unit, /api/magi-search, /api/magi → n8n のプロキシ（.env から読み込み）
-MAGI_unit_workflow.json      n8n：単体審議ワークフロー（sequential）
-MAGI_decision_system.json    n8n：一括審議ワークフロー（batch）
-MAGI_search_workflow.json    n8n：外部参照ワークフロー（SearXNG）
-n8n/build-unit-workflow.mjs  batch 側から単体審議ワークフローを生成
-n8n/build-search-workflow.mjs 外部参照ワークフローを生成
+MAGI_workflow.json           n8n：ワークフロー（magi-unit / magi-search / magi の3 Webhook）
+magi.config.json             モデル・人格プロンプト・検索の追加語・URL（UI とワークフローの共通設定）
+n8n/apply-config.mjs         magi.config.json を MAGI_workflow.json に反映（npm run apply-config）
 docker-compose.searxng.yml   SearXNG（内部ネットワークのみ）
 scripts/setup-searxng.mjs    SearXNG のセットアップ（npm run setup:searxng）
 searxng/settings.yml         SearXNG の設定
-n8n/aggregate.js             batch 側「決議集計」ノードのコード
-src/config.ts                モック／モード切替、ユニット定義、演出間隔
+src/config.ts                モック／モード切替、ユニット定義（magi.config.json を読む）、演出間隔
 src/api.ts                   API 呼び出し、レスポンスの正規化、決議計算、エラー分類
 src/mock.ts                  モックシナリオ
 src/history.ts               localStorage への履歴保存（try/catch 付き）

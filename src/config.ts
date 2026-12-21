@@ -1,4 +1,6 @@
 import type { Rule } from './types';
+// Single source for models / personas / search terms (also written into MAGI_workflow.json by npm run apply-config)
+import magiConfig from '../magi.config.json';
 
 /** Mock / live switch. `.env` VITE_USE_MOCK, overridable with ?mock=1 / ?mock=0 */
 function resolveMock(): boolean {
@@ -40,16 +42,23 @@ export interface UnitDef {
   persona: string;
   model: string;
   code: string;
-  /** Search terms appended to the proposal (same as ADD_TERMS in the n8n 検索語生成 node). */
+  /** Search terms appended to the proposal (magi.config.json searchTerms = ADD_TERMS in the n8n 検索語生成 node). */
   terms: string;
 }
 
-/** Order = reveal order (same as backend aggregation order). */
-export const UNIT_DEFS: UnitDef[] = [
-  { unit: 'MELCHIOR-1', name: 'MELCHIOR', num: '1', persona: '科学者', model: 'phi4-mini:latest', code: '473-M', terms: 'データ 統計 費用' },
-  { unit: 'BALTHASAR-2', name: 'BALTHASAR', num: '2', persona: '母', model: 'gemma3:1b', code: '219-B', terms: 'リスク 安全 影響' },
-  { unit: 'CASPER-3', name: 'CASPER', num: '3', persona: '女', model: 'qwen3:1.7b', code: '806-C', terms: '評判 口コミ 体験談' },
-];
+/** Display-only fields; model / persona / search terms come from magi.config.json. Order = reveal order. */
+const UNIT_LAYOUT = [
+  { unit: 'MELCHIOR-1', name: 'MELCHIOR', num: '1', code: '473-M' },
+  { unit: 'BALTHASAR-2', name: 'BALTHASAR', num: '2', code: '219-B' },
+  { unit: 'CASPER-3', name: 'CASPER', num: '3', code: '806-C' },
+] as const;
+
+const CONFIG_UNITS = magiConfig.units as Record<string, { model: string; persona: string; searchTerms: string }>;
+
+export const UNIT_DEFS: UnitDef[] = UNIT_LAYOUT.map((l) => {
+  const u = CONFIG_UNITS[l.unit];
+  return { ...l, persona: u.persona, model: u.model, terms: u.searchTerms };
+});
 
 const QUERY_SYMBOLS = /[\r\n\t「」『』（）()[\]{}【】〔〕〈〉《》<>＜＞"'“”‘’・、。，．,.!?！？:：;；/\\|#＃*＊~〜…_=+＋^]/g;
 const QUERY_BASE_MAX = 60;

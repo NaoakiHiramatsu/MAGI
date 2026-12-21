@@ -110,7 +110,7 @@ for (let i = 1; i <= 15; i++) {
   const [status, count] = r.out.split(' ');
   if (status === '200' && Number(count) >= 0) {
     log(`OK: SearXNG answered JSON from inside ${n8n} (${count} results for "test")`);
-    log('Next: import MAGI_search_workflow.json into n8n and Publish it.');
+    log('Next: import MAGI_workflow.json into n8n and Publish it (if not done yet).');
     process.exit(0);
   }
   if (status === '403') fail('SearXNG returned 403: json is not enabled in searxng/settings.yml (search.formats)');
