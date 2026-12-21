@@ -62,10 +62,6 @@ export function UnitPanel({ def, index, data, state, selected, onSelect, slot }:
 
           <span className="unit-meta">
             <span className="unit-meta-row">
-              <span className="k">PERSONA</span>
-              <span className="v jp">{persona}</span>
-            </span>
-            <span className="unit-meta-row">
               <span className="k">MODEL</span>
               <span className="v">{model}</span>
             </span>
