@@ -31,13 +31,12 @@ interface Props {
   selected: boolean;
   onSelect: () => void;
   slot: 'top' | 'left' | 'right';
-  /** Model seen in the latest live result; used before a result exists. */
-  knownModel?: string | null;
 }
 
-export function UnitPanel({ def, index, data, state, selected, onSelect, slot, knownModel }: Props) {
+export function UnitPanel({ def, index, data, state, selected, onSelect, slot }: Props) {
   const voted = state === 'approve' || state === 'reject' || state === 'abstain';
-  const model = data?.model || knownModel || def.model;
+  // before a result: configured model (src/config.ts); after: the model n8n actually reported
+  const model = data?.model || def.model;
   const persona = data?.persona || def.persona;
   const conf = voted && data ? data.confidence : null;
 

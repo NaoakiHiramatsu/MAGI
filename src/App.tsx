@@ -206,14 +206,6 @@ export default function App() {
     }
   };
 
-  // models actually used by n8n, taken from the newest live result (falls back to config defaults)
-  const knownModels: Record<string, string | null> = {};
-  for (const h of history) {
-    if (h.source !== 'live') continue;
-    for (const u of h.units) if (u.model && !knownModels[u.unit]) knownModels[u.unit] = u.model;
-    if (UNIT_DEFS.every((d) => knownModels[d.unit])) break;
-  }
-
   const toggleSelect = (unit: string) => setSelected((s) => (s === unit ? null : unit));
 
   const decisionClass =
@@ -259,7 +251,6 @@ export default function App() {
                   index={idx}
                   slot={slot}
                   data={shown[idx]}
-                  knownModel={knownModels[def.unit]}
                   state={unitState(idx)}
                   selected={selected === def.unit}
                   onSelect={() => {
