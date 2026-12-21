@@ -52,30 +52,23 @@ n8n がなくても画面を確認できます。モックモードで開くに�
 
 検索エンジンにはセルフホストの SearXNG を使います。外部には公開せず、n8n と同じ Docker ネットワーク内に置いて `http://searxng:8080` で呼びます。
 
-1. `.env` に `SEARXNG_SECRET`（長いランダム文字列）を書きます
+Docker Desktop と n8n を起動した状態で、次のコマンドを1回実行します。
 
-   ```bash
-   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-   ```
+```bash
+npm run setup:searxng
+```
 
-2. 共有ネットワークを作り、n8n のコンテナをつなぎます（n8n の再起動は不要です）
+[scripts/setup-searxng.mjs](scripts/setup-searxng.mjs) が次の処理を順に行います。何度実行しても問題ありません。`npm run setup:searxng -- --dry-run` で、実行せずに手順だけ確認できます。
 
-   ```bash
-   docker network create magi_net
-   docker network connect magi_net oshilab-n8n
-   ```
+1. `.env` に `SEARXNG_SECRET`（ランダム文字列）がなければ追加する
+2. Docker ネットワーク `magi_net` がなければ作る
+3. n8n のコンテナを `magi_net` につなぐ（n8n の再起動は不要）。コンテナは n8n のイメージから自動で探します。見つからない場合は `.env` に `N8N_CONTAINER=<コンテナ名>` を書いてください
+4. `docker compose -f docker-compose.searxng.yml up -d` で SearXNG を起動する（初回はイメージを取得します）
+5. n8n のコンテナ内から `http://searxng:8080/search?q=test&format=json` を呼び、JSON が返ることを確認する
 
-3. SearXNG を起動します
+最後に `OK: SearXNG answered JSON` と表示されれば完了です。続けて、n8n に `MAGI_search_workflow.json` をインポートして公開してください。
 
-   ```bash
-   docker compose -f docker-compose.searxng.yml up -d
-   ```
-
-4. n8n のコンテナ内から JSON が返ることを確認します
-
-   ```bash
-   docker exec oshilab-n8n wget -qO- "http://searxng:8080/search?q=test&format=json" | head -c 300
-   ```
+手動で行う場合は、上の1〜5に対応する `docker` コマンドを実行します。`.env` に `SEARXNG_SECRET` がないと、compose は起動前にエラーで止まります。
 
 設定は [searxng/settings.yml](searxng/settings.yml) です。`search.formats` に `json` がないと `format=json` が 403 になります。SearXNG の設定項目はバージョンで変わることがあるため、更新時は公式ドキュメントを確認してください。
 
@@ -100,6 +93,7 @@ UI が検索中に表示する検索語は、n8n と同じルールでブラウ�
 | `N8N_WEBHOOK_PATH` | `/webhook/magi` | batch モードの Webhook。テスト用 URL は `/webhook-test/magi` |
 | `N8N_SEARCH_WEBHOOK_PATH` | `/webhook/magi-search` | 外部参照の Webhook。テスト用 URL は `/webhook-test/magi-search` |
 | `SEARXNG_SECRET` | なし | SearXNG の秘密鍵（`docker-compose.searxng.yml` が読みます） |
+| `N8N_CONTAINER` | 自動検出 | `npm run setup:searxng` が SearXNG のネットワークにつなぐ n8n のコンテナ名 |
 | `VITE_API_MODE` | `sequential` | `sequential` または `batch` |
 | `VITE_USE_MOCK` | `false` | `true` にするとモックデータで動作し、n8n を呼びません |
 
@@ -230,7 +224,7 @@ n8n を Docker で動かしている場合、コンテナ内の `localhost` は�
 - **「回線未確立」になる**：使っているモードのワークフローがインポートされていないか、公開されていません。sequential モードには `MAGI_unit_workflow.json` が必要です
 - **「通信途絶」になる**：n8n が起動しているか、`N8N_BASE_URL` が正しいか確認してください。dev server のコンソールに `[magi-proxy]` で始まるログが出ます
 - **全ユニットが棄権になり、理由が `ECONNREFUSED`**：n8n から Ollama に届いていません。上の「Ollama の接続先」を確認してください
-- **REF 欄が全ユニット `NO SIGNAL` になる**：SearXNG が起動していないか、n8n と同じネットワークにつながっていません。上の「SearXNG の構築」の手順4で確認してください。詳しい原因は審議記録の参考資料欄に表示されます
+- **REF 欄が全ユニット `NO SIGNAL` になる**：SearXNG が起動していないか、n8n と同じネットワークにつながっていません。`npm run setup:searxng` を実行してください（最後に接続確認まで行います）。詳しい原因は審議記録の参考資料欄に表示されます
 - **「外部参照失敗」と出る**：`MAGI_search_workflow.json` がインポートされていないか、公開されていません
 - **補足**：n8n はブラウザ由来の `Origin` ヘッダーが付いた Webhook リクエストを 500 で拒否します。このため、プロキシで `Origin` と `Referer` を外してから転送しています（`vite.config.ts`）
 
@@ -244,6 +238,7 @@ MAGI_search_workflow.json    n8n：外部参照ワークフロー（SearXNG）
 n8n/build-unit-workflow.mjs  batch 側から単体審議ワークフローを生成
 n8n/build-search-workflow.mjs 外部参照ワークフローを生成
 docker-compose.searxng.yml   SearXNG（内部ネットワークのみ）
+scripts/setup-searxng.mjs    SearXNG のセットアップ（npm run setup:searxng）
 searxng/settings.yml         SearXNG の設定
 n8n/aggregate.js             batch 側「決議集計」ノードのコード
 src/config.ts                モック／モード切替、ユニット定義、演出間隔
