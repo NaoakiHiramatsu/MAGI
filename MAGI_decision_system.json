@@ -49,7 +49,7 @@
             {
               "id": "c5",
               "name": "model_balthasar",
-              "value": "gemma4:e2b",
+              "value": "gemma3:1b",
               "type": "string"
             },
             {

@@ -70,19 +70,12 @@ export const MOCK_SCENARIOS: MockScenario[] = [
 
 const UNITS = ['MELCHIOR-1', 'BALTHASAR-2', 'CASPER-3'];
 const PERSONAS = ['科学者', '母', '女'];
-const MODELS = ['phi4-mini:latest', 'gemma4:e2b', 'qwen3:1.7b'];
+const MODELS = ['phi4-mini:latest', 'gemma3:1b', 'qwen3:1.7b'];
 
-/** Sample thinking traces. MELCHIOR (phi4-mini) has none, like the real model. */
+/** Sample thinking traces. MELCHIOR (phi4-mini) and BALTHASAR (gemma3) have none, like the real models. */
 const THINKING: (string | null)[] = [
   null,
-  `Thinking Process:
-
-1.  **Analyze the Request:** I am BALTHASAR-2, the "mother" persona. I must decide 承認 or 否決 on the proposal.
-2.  **Who is affected?** Employees, their families, people with caregiving duties.
-3.  **Safety / long-term impact:** Fewer commutes, less exposure risk. Possible isolation of newer members.
-4.  **Irreversible harm?** No. The change can be rolled back.
-5.  **Decision:** Approve, but with a condition: introduce gradually and keep channels for people who struggle.
-6.  **Format:** JSON with vote, confidence, reason (Japanese, max 3 sentences).`,
+  null,
   `Okay, let me think about this. The proposal is to move all regular meetings online.
 
 Hmm, logically it saves time. But how does it actually feel? Honestly, an all-online week sounds kind of lonely.
@@ -108,8 +101,8 @@ export function mockDeliberate(
   });
 }
 
-/** Sequential mode mock: one unit per call. BALTHASAR is the slow one, like gemma4 in reality. */
-const UNIT_WEIGHT = [0.3, 0.45, 0.25];
+/** Sequential mode mock: one unit per call (relative share of the scenario delay). */
+const UNIT_WEIGHT = [0.35, 0.3, 0.35];
 export function mockUnit(unitIndex: number, scenarioId: string, signal: AbortSignal): Promise<UnitResult> {
   const sc = findScenario(scenarioId);
   return delay(sc.delayMs * UNIT_WEIGHT[unitIndex], signal).then(() => {

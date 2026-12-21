@@ -42,7 +42,7 @@ export interface UnitDef {
 /** Order = reveal order (same as backend aggregation order). */
 export const UNIT_DEFS: UnitDef[] = [
   { unit: 'MELCHIOR-1', name: 'MELCHIOR', num: '1', persona: '科学者', model: 'phi4-mini:latest', code: '473-M' },
-  { unit: 'BALTHASAR-2', name: 'BALTHASAR', num: '2', persona: '母', model: 'gemma4:e2b', code: '219-B' },
+  { unit: 'BALTHASAR-2', name: 'BALTHASAR', num: '2', persona: '母', model: 'gemma3:1b', code: '219-B' },
   { unit: 'CASPER-3', name: 'CASPER', num: '3', persona: '女', model: 'qwen3:1.7b', code: '806-C' },
 ];
 
