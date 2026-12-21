@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { assembleResult, deliberate, deliberateUnit, MagiError, toMagiError } from './api';
-import { API_MODE, HISTORY_LIMIT, REVEAL_INTERVAL_MS, UNIT_DEFS, USE_MOCK } from './config';
+import { API_MODE, HISTORY_LIMIT, REVEAL_INTERVAL_MS, RULE_NEED, UNIT_DEFS, USE_MOCK } from './config';
 import { loadHistory, saveHistory } from './history';
 import { mockDeliberate, mockUnit, MOCK_SCENARIOS } from './mock';
 import type { HistoryEntry, MagiResult, Phase, Rule, UnitResult, UnitState } from './types';
@@ -211,6 +211,17 @@ export default function App() {
   const decisionClass =
     phase === 'done' && result ? (result.decision === '可決' ? 'is-pass' : 'is-fail') : '';
 
+  const coreStateLabel =
+    phase === 'deliberating'
+      ? '審議進行'
+      : phase === 'revealing'
+        ? '票決集計'
+        : phase === 'done'
+          ? '判定確定'
+          : phase === 'error'
+            ? '回線断絶'
+            : '判定待機';
+
   return (
     <div className={`app phase-${phase} ${decisionClass}`}>
       <div className="crt" aria-hidden="true" />
@@ -231,9 +242,18 @@ export default function App() {
           />
 
           <section className="core" aria-label="MAGI 演算ユニット">
-            <div className="core-deco tag" aria-hidden="true">
-              <span>SECTOR 3-C · ARRAY TRIAD · {API_MODE === 'sequential' ? 'SERIAL LINK' : 'BATCH LINK'}</span>
-              <span>SYNC {phase === 'deliberating' ? 'ACTIVE' : 'NOMINAL'}</span>
+            <div className="core-title" aria-hidden="true">
+              <span className="core-kanji">合議演算</span>
+              <span className="core-info tag">
+                <span>ARRAY · TRIAD-07</span>
+                <span>LINK · {API_MODE === 'sequential' ? 'SERIAL' : 'BATCH'}</span>
+                <span>QUORUM · {RULE_NEED[result?.rule ?? rule]}/3</span>
+                <span>SYNC · {phase === 'deliberating' ? 'ACTIVE' : 'NOMINAL'}</span>
+              </span>
+            </div>
+            <div className={`core-state core-state--${phase}${decisionClass ? ` ${decisionClass}` : ''}`} aria-hidden="true">
+              <span className="core-kanji">{coreStateLabel}</span>
+              <span className="tag">{phase === 'done' ? 'VERDICT LOCKED' : phase === 'error' ? 'LINK DOWN' : 'ARBITRATION'}</span>
             </div>
             <svg className="core-links" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
               <line x1="50" y1="30" x2="50" y2="62" />
